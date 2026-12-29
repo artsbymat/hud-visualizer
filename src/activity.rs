@@ -106,9 +106,12 @@ const BUTTONS: [K; 5] = [
     K::BTN_EXTRA,
 ];
 
-pub fn button_press(event: InputEvent) -> Option<usize> {
+pub fn button_change(event: InputEvent) -> Option<(usize, bool)> {
     match event.destructure() {
-        E::Key(_, key, 1) => BUTTONS.iter().position(|b| *b == key),
+        E::Key(_, key, value @ (0 | 1)) => BUTTONS
+            .iter()
+            .position(|b| *b == key)
+            .map(|button| (button, value == 1)),
         _ => None,
     }
 }

@@ -80,7 +80,7 @@ info = "primary"
 
 With `hudv daemon --activity` running, use `hudv toggle cursor` in another terminal and check `hudv status`. To enable tracking at startup, set `enabled = true` under `[cursor]`. Tracking requires one seat, one unrotated scale-1 output and access to Wayland cursor-session metadata. If tracking is unavailable, the keyboard and mouse HUD can still run.
 
-Click effects use mouse button events even when the mouse panel is hidden. Set `ripples = false` for the ring alone. Each ripple stays at the latest known cursor position when the daemon processes the press. Rapid movement can offset it from the actual click. Up to four ripples overlap.
+Click effects use mouse button events even when the mouse panel is hidden. Set `ripples = false` for the ring alone. The ring stays tinted while a button is held, including during a drag. The most recently pressed button still held determines the color. Each ripple stays at the latest known cursor position when the daemon processes the press. Rapid movement can offset it from the actual click. Up to four ripples overlap.
 
 With the preview daemon (`hudv daemon`), use `hudv preview cursor right` to simulate a click at a fixed point without reading devices. Choose `left` (default), `right`, `middle`, `back` or `forward`.
 

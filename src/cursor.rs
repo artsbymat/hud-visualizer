@@ -98,6 +98,7 @@ pub struct Cursor {
     demo_until: Option<Instant>,
     ring: Option<Halo>,
     submitted: Option<(Point, Option<u32>)>,
+    held: Vec<(usize, usize, u32)>,
     clicks: VecDeque<Ripple>,
     unavailable: bool,
 }
@@ -141,8 +142,21 @@ impl Cursor {
         self.demo_until = Some(now + LIFE);
         self.click(button, colors, now);
     }
-    pub fn input(&mut self, event: evdev::InputEvent, colors: Colors) {
-        if let Some(button) = activity::button_press(event) {
+    pub fn input(&mut self, device: usize, event: evdev::InputEvent, colors: Colors) {
+        let Some((button, pressed)) = activity::button_change(event) else {
+            return;
+        };
+        let slot = self
+            .held
+            .iter()
+            .position(|&(id, key, _)| (id, key) == (device, button));
+        if let Some(index) = slot {
+            if !pressed {
+                self.held.remove(index);
+            }
+        } else if pressed && self.position().is_some() {
+            self.held
+                .push((device, button, colors.color(Face::Mouse(button))));
             self.click(button, colors, Instant::now());
         }
     }
@@ -163,12 +177,18 @@ impl Cursor {
             layer: None,
         });
     }
+    fn tint(&self, now: Instant) -> Option<u32> {
+        if self.demo_until.is_some() {
+            self.clicks
+                .back()
+                .filter(|click| now < click.start + TINT)
+                .map(|click| click.color)
+        } else {
+            self.held.last().map(|entry| entry.2)
+        }
+    }
     fn target(&self, now: Instant) -> Option<(Point, Option<u32>)> {
-        let tint = self
-            .clicks
-            .back()
-            .filter(|click| now < click.start + TINT)
-            .map(|click| click.color);
+        let tint = self.tint(now);
         self.position().map(|point| (point, tint))
     }
     pub fn next(&self, now: Instant) -> Option<Instant> {
@@ -191,7 +211,7 @@ impl Cursor {
                 self.clicks
                     .back()
                     .map(|c| c.start + TINT)
-                    .filter(|t| *t > now),
+                    .filter(|t| self.demo_until.is_some() && *t > now),
             )
             .min()
     }
@@ -226,6 +246,7 @@ impl Cursor {
             self.ring = None;
             self.submitted = None;
             self.clicks.clear();
+            self.held.clear();
         }
         Ok(())
     }
@@ -276,7 +297,7 @@ mod tests {
         let colors = Colors(Palette::Aurora.values());
         let start = Instant::now();
         assert_eq!(cursor.next(start), None);
-        cursor.input(InputEvent::new(1, 272, 1), colors);
+        cursor.input(0, InputEvent::new(1, 272, 1), colors);
         assert!(cursor.clicks.is_empty());
         cursor.demo_until = Some(start + LIFE);
         for (i, button) in ["left", "right", "middle", "back", "forward"]
@@ -284,7 +305,7 @@ mod tests {
             .enumerate()
         {
             assert_eq!(demo_button(&format!("v1 preview cursor {button}")), Some(i));
-            cursor.input(InputEvent::new(1, 272 + i as u16, 1), colors);
+            cursor.input(0, InputEvent::new(1, 272 + i as u16, 1), colors);
             assert_eq!(
                 cursor.clicks.back().unwrap().color,
                 colors.0[[0, 1, 2, 4, 5][i]]
@@ -292,9 +313,35 @@ mod tests {
             cursor.clicks.clear();
         }
         for (kind, code, value) in [(1, 272, 0), (1, 272, 2), (1, 30, 1), (2, 8, 1)] {
-            cursor.input(InputEvent::new(kind, code, value), colors);
+            cursor.input(0, InputEvent::new(kind, code, value), colors);
         }
         assert!(cursor.clicks.is_empty());
+    }
+
+    #[test]
+    fn hold_survives_ripples_and_releases_per_device() {
+        let colors = Colors(Palette::Aurora.values());
+        let now = Instant::now();
+        let mut cursor = Cursor {
+            demo_until: Some(now + LIFE),
+            ..Default::default()
+        };
+        for (device, key) in [(0, 272), (1, 272), (0, 273), (0, 273)] {
+            cursor.input(device, InputEvent::new(1, key, 1), colors);
+        }
+        assert_eq!(cursor.clicks.len(), 3);
+        cursor.demo_until = None;
+        let later = now + Duration::from_secs(10);
+        cursor.draw(later, colors).unwrap();
+        assert!(cursor.clicks.is_empty());
+        assert_eq!(cursor.tint(later), Some(colors.0[1]));
+        cursor.input(0, InputEvent::new(1, 273, 0), colors);
+        assert_eq!(cursor.tint(later), Some(colors.0[0]));
+        cursor.input(0, InputEvent::new(1, 272, 0), colors);
+        assert_eq!(cursor.tint(later), Some(colors.0[0]));
+        cursor.input(1, InputEvent::new(1, 272, 0), colors);
+        assert_eq!(cursor.tint(later), None);
+        assert_eq!(cursor.next(later), None);
     }
 
     #[test]

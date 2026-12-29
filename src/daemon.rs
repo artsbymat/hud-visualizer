@@ -577,7 +577,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                                 verified = true;
                             }
                             if cursor.tracking() && cfg.cursor.ripples {
-                                cursor.input(event, cfg.colors);
+                                cursor.input(index, event, cfg.colors);
                             }
                             if let Some(frame) = activity.feed(index, event, kb, mouse) {
                                 push(frame)
