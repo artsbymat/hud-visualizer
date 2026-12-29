@@ -611,12 +611,26 @@ hudv status | pause | resume | preview [history] | reload | stop
 hudv toggle [keyboard|mouse]
 hudv profile tutorial|presentation|minimal
 hudv benchmark <seconds>
+hudv cursor-probe <seconds> [--compare] (cursor metadata only, no images)
 hudv session | protocols | hotplug | idle|load|follow [seconds]
 
 --activity reads evdev until stopped. Follow reads pointer input.
 Activity requires an active Hyprland session. Pause before sensitive input."
         );
         return Ok(());
+    }
+    if args.first().is_some_and(|a| a == "cursor-probe") {
+        let (duration, compare) = match args {
+            [_, duration] => (duration, false),
+            [_, duration, flag] if flag == "--compare" => (duration, true),
+            _ => return Err("usage: hudv cursor-probe <seconds> [--compare]".into()),
+        };
+        return crate::cursor_probe::run(
+            &load()?.privacy,
+            &config_dir()?,
+            duration.parse()?,
+            compare,
+        );
     }
     if command == "session" {
         return session::probe(&load()?.privacy);

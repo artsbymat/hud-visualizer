@@ -1,6 +1,6 @@
 # HUD Visualizer
 
-`hudv` displays keyboard shortcuts and mouse activity on a click-through Wayland overlay. Development targets Hyprland on Linux. Cursor tracking is disabled.
+`hudv` displays keyboard shortcuts and mouse activity on a click-through Wayland overlay. Development targets Hyprland on Linux. The activity HUD does not draw a cursor halo.
 
 ## Build and preview
 
@@ -72,6 +72,14 @@ base = "midnight"
 primary = "#67D4F1"
 info = "primary"
 ```
+
+## Cursor metadata diagnostic
+
+Run `hudv cursor-probe 10` in an eligible Hyprland session with one seat and one unrotated scale-1 output. The duration is 1–60 seconds. This independent foreground diagnostic ends at the deadline or on interruption. Stop it with Ctrl+C. Daemon controls such as pause apply only to the daemon.
+
+The probe uses Wayland cursor-session metadata without requesting desktop or cursor images, opening evdev or moving the pointer. It compares the latest output-local hotspot with Hyprland cursorpos at the start and end when available. It requires cursorpos permission. The presence of both capture managers in `hudv protocols` does not establish access. Leave WAYLAND_DEBUG unset.
+
+Use `hudv cursor-probe 10 --compare` during motion to compare changed positions with subsequent IPC replies at most ten times per second. The reported distances include movement between observations. IPC round-trip time measures the query only. First-change time measures elapsed time from probe readiness. None measures input-to-presentation latency. The diagnostic prints aggregate statistics without coordinates and never enables the halo.
 
 ## Timing
 

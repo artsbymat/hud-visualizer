@@ -525,6 +525,8 @@ pub fn protocols() -> Result<()> {
             if [
                 "pointer",
                 "cursor",
+                "ext_output_image_capture_source_manager",
+                "ext_image_copy_capture_manager",
                 "seat",
                 "presentation",
                 "session_lock",

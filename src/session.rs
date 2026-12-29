@@ -82,6 +82,20 @@ fn hyprland_dir() -> Result<PathBuf> {
             .join(signature),
     )
 }
+pub fn probe_origin() -> Result<crate::Point> {
+    #[derive(Deserialize)]
+    struct Output {
+        x: i32,
+        y: i32,
+        scale: f64,
+        transform: u8,
+    }
+    let outputs: Vec<Output> = query(&hyprland_dir()?.join(".socket.sock"), b"j/monitors")?;
+    match outputs.as_slice() {
+        [o] if o.scale == 1. && o.transform == 0 => Ok((o.x, o.y)),
+        _ => Err("cursor probe requires one unrotated output at scale 1".into()),
+    }
+}
 pub fn monitors() -> Vec<crate::panels::Monitor> {
     hyprland_dir()
         .and_then(|dir| query(&dir.join(".socket.sock"), b"j/monitors"))

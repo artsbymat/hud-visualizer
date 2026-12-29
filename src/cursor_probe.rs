@@ -1,0 +1,363 @@
+use crate::{
+    session::{Access, Monitor, Privacy},
+    Point, Result,
+};
+use rustix::{
+    event::{poll, PollFd, PollFlags, Timespec},
+    fs::inotify,
+};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+use wayland_client::{
+    delegate_noop,
+    globals::{registry_queue_init, GlobalListContents},
+    protocol::{wl_output, wl_pointer, wl_registry, wl_seat},
+    Connection, Dispatch, QueueHandle, WEnum,
+};
+use wayland_protocols::ext::{
+    image_capture_source::v1::client::{
+        ext_image_capture_source_v1::ExtImageCaptureSourceV1,
+        ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
+    },
+    image_copy_capture::v1::client::{
+        ext_image_copy_capture_cursor_session_v1 as cursor,
+        ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1,
+    },
+};
+
+#[derive(Default)]
+struct Probe {
+    pointer: bool,
+    invalid: bool,
+    inside: bool,
+    enters: usize,
+    leaves: usize,
+    positions: usize,
+    last: Option<Point>,
+    first: Option<Point>,
+    max_displacement: f64,
+    first_change: Option<Instant>,
+}
+
+fn distance(a: Point, b: Point) -> f64 {
+    (f64::from(a.0) - f64::from(b.0)).hypot(f64::from(a.1) - f64::from(b.1))
+}
+impl Probe {
+    fn update(&mut self, event: cursor::Event) {
+        match event {
+            cursor::Event::Enter => {
+                self.inside = true;
+                self.enters += 1;
+                self.last = None;
+            }
+            cursor::Event::Leave => {
+                self.inside = false;
+                self.leaves += 1;
+                self.last = None;
+            }
+            cursor::Event::Position { x, y } if self.inside => {
+                let point = (x, y);
+                let start = *self.first.get_or_insert(point);
+                if point != start {
+                    self.first_change.get_or_insert_with(Instant::now);
+                }
+                self.max_displacement = self.max_displacement.max(distance(start, point));
+                self.last = Some(point);
+                self.positions += 1;
+            }
+            _ => (),
+        }
+    }
+    fn verify(&self, monitor: &mut Monitor, privacy: &Privacy) -> Result<()> {
+        if self.invalid
+            || !self.pointer
+            || monitor.drain(privacy, Access::Allowed)?
+            || monitor.access(privacy) != Access::Allowed
+        {
+            return Err("cursor probe stopped: session or output changed".into());
+        }
+        Ok(())
+    }
+}
+
+delegate_noop!(Probe:ignore wl_output::WlOutput);
+delegate_noop!(Probe:ignore wl_pointer::WlPointer);
+delegate_noop!(Probe:ignore ExtImageCaptureSourceV1);
+delegate_noop!(Probe:ignore ExtOutputImageCaptureSourceManagerV1);
+delegate_noop!(Probe:ignore ExtImageCopyCaptureManagerV1);
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Probe {
+    fn event(
+        s: &mut Self,
+        _: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_registry::Event::GlobalRemove { .. } => s.invalid = true,
+            wl_registry::Event::Global { interface, .. }
+                if interface == "wl_output" || interface == "wl_seat" =>
+            {
+                s.invalid = true
+            }
+            _ => (),
+        }
+    }
+}
+impl Dispatch<wl_seat::WlSeat, ()> for Probe {
+    fn event(
+        s: &mut Self,
+        _: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities { capabilities } = event {
+            s.pointer =
+                matches!(capabilities, WEnum::Value(c) if c.contains(wl_seat::Capability::Pointer));
+        }
+    }
+}
+impl Dispatch<cursor::ExtImageCopyCaptureCursorSessionV1, ()> for Probe {
+    fn event(
+        s: &mut Self,
+        _: &cursor::ExtImageCopyCaptureCursorSessionV1,
+        event: cursor::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        s.update(event);
+    }
+}
+
+#[derive(Default)]
+struct Comparisons {
+    next: Option<Instant>,
+    errors: Vec<f64>,
+    ipc_us: Vec<u128>,
+}
+
+impl Comparisons {
+    fn sample(
+        &mut self,
+        point: Point,
+        now: Instant,
+        reference: impl FnOnce() -> Result<Point>,
+    ) -> Result<()> {
+        if self.next.is_some_and(|deadline| now < deadline) {
+            return Ok(());
+        }
+        self.next = Some(now + Duration::from_millis(100));
+        let before = Instant::now();
+        let current = reference()?;
+        self.ipc_us.push(before.elapsed().as_micros());
+        self.errors.push(distance(point, current));
+        Ok(())
+    }
+    fn report(&mut self) {
+        let n = self.errors.len();
+        println!("motion_samples={n}");
+        if n == 0 {
+            return;
+        }
+        self.errors.sort_unstable_by(f64::total_cmp);
+        self.ipc_us.sort_unstable();
+        let mid = n.div_ceil(2) - 1;
+        let high = (n * 95).div_ceil(100) - 1;
+        println!(
+            "metadata_to_ipc_px p50={:.2} p95={:.2} max={:.2}",
+            self.errors[mid],
+            self.errors[high],
+            self.errors[n - 1]
+        );
+        println!(
+            "ipc_roundtrip_us p50={} p95={} max={}",
+            self.ipc_us[mid],
+            self.ipc_us[high],
+            self.ipc_us[n - 1]
+        );
+    }
+}
+
+fn connect(
+    monitor: &mut Monitor,
+    privacy: &Privacy,
+) -> Result<(Probe, wayland_client::EventQueue<Probe>)> {
+    let connection = Connection::connect_to_env()?;
+    let (globals, mut queue) = registry_queue_init::<Probe>(&connection)?;
+    let q = &queue.handle();
+    let single = globals.contents().with_list(|list| {
+        ["wl_output", "wl_seat"]
+            .iter()
+            .all(|name| list.iter().filter(|g| g.interface == *name).count() == 1)
+    });
+    if !single {
+        return Err("cursor probe requires one output and one seat".into());
+    }
+    let output: wl_output::WlOutput = globals.bind(q, 1..=4, ())?;
+    let seat: wl_seat::WlSeat = globals.bind(q, 1..=7, ())?;
+    let sources: ExtOutputImageCaptureSourceManagerV1 = globals.bind(q, 1..=1, ())?;
+    let manager: ExtImageCopyCaptureManagerV1 = globals.bind(q, 1..=1, ())?;
+    let mut state = Probe::default();
+    queue.roundtrip(&mut state)?;
+    state.verify(monitor, privacy)?;
+    let pointer = seat.get_pointer(q, ());
+    let source = sources.create_source(&output, q, ());
+    let _session = manager.create_pointer_cursor_session(&source, &pointer, q, ());
+    queue.roundtrip(&mut state)?;
+    state.verify(monitor, privacy)?;
+    Ok((state, queue))
+}
+
+pub fn run(privacy: &Privacy, config: &Path, seconds: u64, compare: bool) -> Result<()> {
+    if !(1..=60).contains(&seconds) {
+        return Err("cursor probe duration must be 1..60 seconds".into());
+    }
+    if std::env::var_os("WAYLAND_DEBUG").is_some() {
+        return Err("unset WAYLAND_DEBUG to avoid logging cursor metadata".into());
+    }
+    let changes = inotify::init(inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC)?;
+    if config.is_dir() {
+        use inotify::WatchFlags as Watch;
+        inotify::add_watch(
+            &changes,
+            config,
+            Watch::MOVED_TO
+                | Watch::MOVED_FROM
+                | Watch::CLOSE_WRITE
+                | Watch::DELETE
+                | Watch::MOVE_SELF
+                | Watch::DELETE_SELF,
+        )?;
+    }
+    let mut monitor = Monitor::connect(&changes)?;
+    if monitor.access(privacy) != Access::Allowed {
+        return Err("cursor probe requires an eligible session".into());
+    }
+    let origin = crate::session::probe_origin()?;
+    let (mut state, mut queue) = connect(&mut monitor, privacy)?;
+    let reference = || -> Result<Point> {
+        let (x, y) = crate::position()?;
+        Ok((x.saturating_sub(origin.0), y.saturating_sub(origin.1)))
+    };
+    let initial = state
+        .last
+        .map(|point| reference().map(|r| distance(point, r)))
+        .transpose()?;
+    let start = Instant::now();
+    if let Some(error) = initial {
+        println!("initial_error_px={error:.2}");
+    }
+    let end = start + Duration::from_secs(seconds);
+    let mut comparisons = Comparisons::default();
+    while Instant::now() < end {
+        let Some(read) = queue.prepare_read() else {
+            queue.dispatch_pending(&mut state)?;
+            state.verify(&mut monitor, privacy)?;
+            continue;
+        };
+        let mut fds = [
+            PollFd::new(&queue, PollFlags::IN),
+            PollFd::new(&monitor.events, PollFlags::IN),
+            PollFd::new(&changes, PollFlags::IN),
+        ];
+        let timeout = Timespec::try_from(end.saturating_duration_since(Instant::now()))?;
+        if poll(&mut fds, Some(&timeout))? == 0 {
+            break;
+        }
+        if fds.iter().any(|fd| {
+            fd.revents()
+                .intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL)
+        }) || !fds[2].revents().is_empty()
+        {
+            return Err("cursor probe stopped: session or connection changed".into());
+        }
+        let display = fds[0].revents().contains(PollFlags::IN);
+        if !fds[1].revents().is_empty() {
+            state.verify(&mut monitor, privacy)?;
+        }
+        if display {
+            let previous = state.last;
+            read.read()?;
+            queue.dispatch_pending(&mut state)?;
+            if state.invalid || !state.pointer {
+                return Err("cursor probe lost output or pointer".into());
+            }
+            if compare && previous.is_some() && previous != state.last {
+                if let Some(point) = state.last {
+                    comparisons.sample(point, Instant::now(), reference)?;
+                }
+            }
+        }
+    }
+    state.verify(&mut monitor, privacy)?;
+    println!(
+        "enters={} leaves={} positions={} max_displacement_px={:.2}",
+        state.enters, state.leaves, state.positions, state.max_displacement
+    );
+    if let Some(elapsed) = state
+        .first_change
+        .and_then(|t| t.checked_duration_since(start))
+    {
+        println!("first_change_after_us={}", elapsed.as_micros());
+    }
+    let point = state
+        .last
+        .ok_or("no current cursor metadata; check cursorpos permission and compositor support")?;
+    if crate::session::probe_origin()? != origin {
+        return Err("output geometry changed".into());
+    }
+    println!("final_error_px={:.2}", distance(point, reference()?));
+    if compare {
+        comparisons.report();
+    }
+    Ok(())
+}
+
+#[test]
+fn cursor_events_track_warps_and_clear_stale_positions() {
+    use cursor::Event::*;
+    let mut probe = Probe::default();
+    probe.update(Enter);
+    probe.update(Position { x: -1, y: 5 });
+    probe.update(Hotspot { x: 8, y: 7 });
+    probe.update(Position { x: 31, y: 5 });
+    assert_eq!(probe.max_displacement, 32.);
+    assert_eq!(probe.last, Some((31, 5)));
+    probe.update(Leave);
+    probe.update(Position { x: 5, y: 5 });
+    probe.update(Enter);
+    assert_eq!(probe.last, None);
+    assert_eq!(probe.positions, 2);
+}
+
+#[test]
+fn comparison_rate_is_bounded() -> Result<()> {
+    let mut samples = Comparisons::default();
+    let start = Instant::now();
+    samples.sample((1, 2), start, || Ok((4, 6)))?;
+    samples.sample((3, 2), start + Duration::from_millis(99), || {
+        panic!("unexpected query")
+    })?;
+    samples.sample((4, 6), start + Duration::from_millis(100), || Ok((4, 6)))?;
+    assert_eq!(samples.errors, [5., 0.]);
+    Ok(())
+}
+
+#[test]
+fn invalid_durations_fail_before_connecting() {
+    for seconds in [0, 61] {
+        assert_eq!(
+            run(&Privacy::default(), Path::new("."), seconds, false)
+                .unwrap_err()
+                .to_string(),
+            "cursor probe duration must be 1..60 seconds"
+        );
+    }
+}
