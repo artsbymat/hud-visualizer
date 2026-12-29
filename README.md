@@ -72,7 +72,7 @@ Copy [config/default.toml](config/default.toml) to `$XDG_CONFIG_HOME/hud-visuali
 | cursor.size | Even diameter or width in logical pixels, 24–240. Defaults to 120. |
 | cursor.thickness | 1–12 logical pixels, at most a quarter of the size. Defaults to 4. |
 | cursor.color | Idle theme role (default primary) or quoted #RRGGBB. Button colors follow the theme. |
-| cursor.glow, cursor.opacity | Boolean glow (default true) and overall opacity from 0.0 to 1.0 (default 1.0). |
+| cursor.glow, cursor.opacity | Boolean glow (default true) and overall opacity from 0.0 to 1.0 (default 1.0). At zero the daemon skips cursor tracking. |
 | cursor.effect | ripple (two waves), pulse (expand and contract), flash (brief fill) or none (hold tint only). Requires cursor.ripples for live events. |
 | keyboard.mode | shortcut shows modifiers and shortcuts. keyboard adds standalone Escape, F1–F12, arrows and Delete in a single row. history adds those keys with multiple rows. Ordinary typing stays hidden by default. |
 | keyboard.labels | hybrid, text or symbol |

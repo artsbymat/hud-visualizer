@@ -35,7 +35,7 @@ impl Fade {
 
 impl VisibilityState {
     fn transition(&mut self, at: Instant, to: f32, ms: u64) {
-        if self.fade.as_ref().is_some_and(|fade| fade.to == to) {
+        if ms != 0 && self.fade.as_ref().is_some_and(|fade| fade.to == to) {
             return;
         }
         let from = self.fade.as_ref().map_or(0., |fade| fade.value(at));
@@ -91,10 +91,31 @@ impl VisibilityState {
         let step = self
             .fade
             .as_ref()
-            .filter(|f| !pending && now < f.start + f.duration)
+            .filter(|f| (!pending || f.to == 0.) && now < f.start + f.duration)
             .map(|f| {
+                if pending {
+                    return f.start + f.duration;
+                }
                 (now + f.duration.div_f32(255. * (f.to - f.from).abs())).min(f.start + f.duration)
             });
         self.idle.into_iter().chain(step).min()
     }
+}
+
+#[test]
+fn fade_out_cleanup_does_not_depend_on_another_frame_callback() {
+    let start = Instant::now();
+    let style = Settings {
+        visibility: Visibility::Movement,
+        ..Default::default()
+    };
+    let mut state = VisibilityState::default();
+    state.moved(&style, start);
+    let idle = start + Duration::from_secs(1);
+    assert_eq!(state.next(start, true), Some(idle));
+    state.advance(&style, idle);
+    assert_eq!(
+        state.next(idle, true),
+        Some(idle + Duration::from_millis(200))
+    );
 }

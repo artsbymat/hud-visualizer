@@ -1,14 +1,18 @@
+mod raster;
 mod visibility;
+#[cfg(test)]
+use crate::render::Scale;
 use crate::{
     activity::{self, Face},
-    cursor_preview::raster,
     cursor_probe::Tracker,
-    render::{Image, Scale},
+    render::Image,
     session::{Monitor, Privacy},
     surface::Halo,
     theme::Colors,
     Point, Result,
 };
+use raster::effect_frame;
+pub(crate) use raster::raster;
 use rustix::event::{PollFd, PollFlags};
 use std::{
     collections::VecDeque,
@@ -179,7 +183,12 @@ impl Settings {
         Ok(())
     }
     pub fn side(&self) -> i32 {
-        self.size + 48
+        self.size
+            + if matches!(self.shape, Shape::Rhombus) {
+                64
+            } else {
+                48
+            }
     }
     fn effect_side(&self) -> i32 {
         let expansion = match self.effect {
@@ -187,9 +196,7 @@ impl Settings {
             Effect::Pulse => 1.24,
             _ => 1.,
         };
-        2 * ((self.size as f32 * expansion / 2.).ceil() as i32
-            + (self.ripple_thickness + 1) / 2
-            + 2)
+        2 * ((self.size as f32 * expansion / 2.).ceil() as i32 + self.ripple_thickness + 2)
     }
 }
 
@@ -294,54 +301,6 @@ impl Click {
     }
 }
 
-fn effect_frame(style: &Settings, color: u32, t: f32, scale: Scale) -> Image {
-    let side = style.effect_side();
-    let radius = style.size as f32 / 2.;
-    let pulse = radius * (1. + 0.24 * (std::f32::consts::PI * t).sin());
-
-    let pixels = scale.px(side);
-    let factor = pixels as f32 / side as f32;
-    let mut bytes = vec![0; (pixels * pixels * 4) as usize];
-    let radii = [
-        (style.ripple_expansion - 1.) * 28. / 53.,
-        style.ripple_expansion - 1.,
-    ]
-    .map(|growth| radius * (1. + growth * (1. - (1. - t).powi(2))));
-    let strength = [0.9 * (1. - t), 0.7 * (1. - t).powi(2)];
-    for (i, pixel) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let offset = |v: i32| (v as f32 + 0.5 - pixels as f32 / 2.) / factor;
-        let x = offset(i as i32 % pixels);
-        let y = offset(i as i32 / pixels);
-        let r = style.shape.distance(x, y);
-        let wave = |j: usize| {
-            strength[j]
-                * ((style.ripple_thickness as f32 / 2. - (r - radii[j]).abs()) * factor + 0.5)
-                    .clamp(0., 1.)
-        };
-        let coverage = match style.effect {
-            Effect::Ripple => 1. - (1. - wave(0)) * (1. - wave(1)),
-            Effect::Pulse => {
-                ((pulse - r) * factor + 0.5)
-                    .min((r - pulse + style.thickness as f32) * factor + 0.5)
-                    .clamp(0., 1.)
-                    * (1. - t * t)
-            }
-            Effect::Flash => ((radius - r) * factor + 0.5).clamp(0., 1.) * 0.65 * (1. - t).powi(3),
-            Effect::None => 0.,
-        };
-        let alpha = (255. * style.opacity * coverage).round() as u32;
-        if alpha > 0 {
-            *pixel = crate::cursor_preview::premultiply(color, alpha);
-        }
-    }
-    Image {
-        width: side,
-        height: side,
-        scale,
-        bytes,
-    }
-}
-
 #[derive(Default)]
 pub struct Cursor {
     style: Settings,
@@ -367,6 +326,9 @@ impl Cursor {
         }
     }
     pub fn start(&mut self, monitor: &Monitor, privacy: &Privacy) {
+        if self.style.opacity == 0. {
+            return;
+        }
         match Tracker::start(monitor, privacy) {
             Ok(tracker) => {
                 self.output = tracker.output().map(str::to_owned);
@@ -527,6 +489,9 @@ impl Cursor {
         self.ring.as_ref().is_some_and(Halo::needs_redraw)
     }
     pub fn next(&self, now: Instant) -> Option<Instant> {
+        if self.style.opacity == 0. {
+            return self.demo_until;
+        }
         let target = self.target(now);
         if (target != self.submitted || self.dirty())
             && (target.is_none() || !self.ring.as_ref().is_some_and(Halo::pending))
