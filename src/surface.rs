@@ -188,6 +188,7 @@ fn long_chords_fit_small_outputs() {
     assert_eq!(fit((640, 312), (320, 480), true), (320, 156));
     assert_eq!(fit((640, 312), (1920, 1080), true), (640, 312));
 }
+const CURSOR_LAYER: &str = "hudv-cursor-preview";
 const SIZE: i32 = 120;
 fn margin(global: i32, origin: i32) -> i32 {
     global.saturating_sub(origin).saturating_sub(SIZE / 2)
@@ -206,7 +207,7 @@ impl Halo {
                 bytes.extend(argb.to_ne_bytes());
             }
         }
-        let mut halo = Self::map((SIZE, SIZE), None, false, None)?;
+        let mut halo = Self::map((SIZE, SIZE), None, false, None, "hudv-phase0")?;
         halo.buffer = Some(Self::buffer(
             &halo.shm,
             &halo.queue.handle(),
@@ -217,7 +218,7 @@ impl Halo {
         Ok(halo)
     }
     pub fn cursor(side: i32, bytes: &[u8]) -> Result<Self> {
-        let mut halo = Self::map((side, side), None, true, None)?;
+        let mut halo = Self::map((side, side), None, true, None, CURSOR_LAYER)?;
         halo.buffer = Some(Self::buffer(
             &halo.shm,
             &halo.queue.handle(),
@@ -228,10 +229,16 @@ impl Halo {
         halo.allocations = 1;
         Ok(halo)
     }
-    pub fn move_cursor(&mut self, (x, y): Point, received: u64) -> Result<()> {
+    pub fn cursor_layer(side: i32) -> Result<Self> {
+        Self::map((side, side), None, false, None, CURSOR_LAYER)
+    }
+    pub fn center(&self, (x, y): Point) {
         let half = self.logical.0 / 2;
         self.layer
             .set_margin(y.saturating_sub(half), 0, 0, x.saturating_sub(half));
+    }
+    pub fn move_cursor(&mut self, point: Point, received: u64) -> Result<()> {
+        self.center(point);
         let timing = Timing {
             frame: timestamp(),
             event: Some(received),
@@ -243,14 +250,17 @@ impl Halo {
             self.commit()?;
             self.deferred = false;
         } else {
-            // Layer margins are double-buffered. The original pixels stay attached.
-            self.surface.frame(&self.queue.handle(), ());
-            self.state.pending = true;
-            self.surface.commit();
-            self.flush()?;
+            self.commit_position()?;
         }
         self.state.feedback.commit(timing, timestamp());
         Ok(())
+    }
+    pub fn commit_position(&mut self) -> Result<()> {
+        // Layer margins are double-buffered. The original pixels stay attached.
+        self.surface.frame(&self.queue.handle(), ());
+        self.state.pending = true;
+        self.surface.commit();
+        self.flush()
     }
     pub fn hud(
         size: (i32, i32),
@@ -258,7 +268,7 @@ impl Halo {
         measure: bool,
         target: Option<(&str, (i32, i32))>,
     ) -> Result<Self> {
-        Self::map(size, Some(hud), measure, target)
+        Self::map(size, Some(hud), measure, target, "hudv-activity")
     }
     pub fn scale(&self) -> Scale {
         self.state.outputs.scale(self.surface.version())
@@ -274,6 +284,7 @@ impl Halo {
         hud: Option<&crate::position::Hud>,
         measure: bool,
         target: Option<(&str, (i32, i32))>,
+        namespace: &str,
     ) -> Result<Self> {
         let c = Connection::connect_to_env()?;
         let (globals, mut queue) = registry_queue_init::<State>(&c)?;
@@ -315,14 +326,7 @@ impl Halo {
             &surface,
             output,
             shell::Layer::Overlay,
-            if hud.is_some() {
-                "hudv-activity"
-            } else if measure {
-                "hudv-cursor-preview"
-            } else {
-                "hudv-phase0"
-            }
-            .into(),
+            namespace.into(),
             q,
             (),
         );
@@ -363,7 +367,7 @@ impl Halo {
             bounds,
             deferred: true,
             writable_needed: false,
-            paced: hud.is_some() || measure,
+            paced: hud.is_some() || namespace == CURSOR_LAYER,
             presentation,
             queue,
             state,

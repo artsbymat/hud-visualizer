@@ -39,7 +39,7 @@ pub fn font() -> Result<FontVec> {
 }
 
 impl Colors {
-    fn color(self, face: Face) -> u32 {
+    pub(crate) fn color(self, face: Face) -> u32 {
         self.0[match face {
             Face::Ctrl | Face::Mouse(0) => 0,
             Face::Super | Face::Mouse(1) => 1,

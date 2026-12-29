@@ -1,6 +1,6 @@
 # HUD Visualizer
 
-`hudv` displays keyboard shortcuts and mouse activity on a click-through Wayland overlay. Development targets Hyprland on Linux. The activity HUD does not draw a cursor halo.
+`hudv` displays keyboard shortcuts and mouse activity on a click-through Wayland overlay. Development targets Hyprland on Linux. An experimental cursor halo is disabled by default.
 
 ## Build and preview
 
@@ -17,6 +17,7 @@ Keep the daemon in the foreground. In another terminal run the following command
 ```sh
 hudv preview
 hudv preview history
+hudv preview cursor right
 hudv status
 hudv pause
 hudv resume
@@ -53,6 +54,8 @@ Copy [config/default.toml](config/default.toml) to `$XDG_CONFIG_HOME/hud-visuali
 | hud.monitor | active, all or a Hyprland output name. A missing name falls back to the focused output. Without monitor metadata the compositor chooses a single output. |
 | hud.margin_x, hud.margin_y | 0–4096 logical pixels |
 | keyboard.enabled, mouse.enabled | Independent booleans |
+| cursor.enabled | Defaults to false. The minimal profile disables the halo unless overridden. |
+| cursor.ripples | Defaults to true. Enables button colors and expanding rings when tracking is active. |
 | keyboard.mode | shortcut shows modifiers and shortcuts. keyboard adds standalone Escape, F1–F12, arrows and Delete in a single row. history adds those keys with multiple rows. Ordinary typing stays hidden by default. |
 | keyboard.labels | hybrid, text or symbol |
 | keyboard.history_rows | 1–3, newest nearest the anchor |
@@ -73,11 +76,19 @@ primary = "#67D4F1"
 info = "primary"
 ```
 
+## Experimental cursor halo
+
+With `hudv daemon --activity` running, use `hudv toggle cursor` in another terminal and check `hudv status`. To enable tracking at startup, set `enabled = true` under `[cursor]`. Tracking requires one seat, one unrotated scale-1 output and access to Wayland cursor-session metadata. If tracking is unavailable, the keyboard and mouse HUD can still run.
+
+Click effects use mouse button events even when the mouse panel is hidden. Set `ripples = false` for the ring alone. Each ripple stays at the latest known cursor position when the daemon processes the press. Rapid movement can offset it from the actual click. Up to four ripples overlap.
+
+With the preview daemon (`hudv daemon`), use `hudv preview cursor right` to simulate a click at a fixed point without reading devices. Choose `left` (default), `right`, `middle`, `back` or `forward`.
+
 ## Cursor preview
 
 Run `hudv cursor-preview` for a 15-second Aurora ring or `hudv cursor-preview 30` for a longer test (1–60 seconds). Stop early with Ctrl+C. This standalone preview uses the same session and output checks as the diagnostic below. It leaves the system pointer visible, has an empty input region and does not open evdev. The ring is 120 logical pixels across with 24 pixels of glow padding on each side. The preview follows cursor-session positions and only submits changed positions.
 
-On Hyprland with Lua configuration, add this layer rule to prevent the compositor from animating the ring toward each new position. Reload Hyprland and start a new preview. Other layers keep their animation settings.
+On Hyprland with Lua configuration, add this layer rule to prevent the compositor from animating the ring toward each new position. Reload Hyprland and start a new preview. The daemon halo and ripples share this namespace. Other layers keep their animation settings.
 
 ```lua
 hl.layer_rule({

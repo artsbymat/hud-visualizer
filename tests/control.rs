@@ -63,7 +63,10 @@ fn control_lifecycle() {
     assert_eq!(socket.metadata().unwrap().mode() & 0o777, 0o600);
     assert!(s.ok("daemon").contains("already running"));
     assert!(s.ok("status").contains("capture=false"));
+    assert!(s.ok("status").contains("cursor=off"));
+    assert!(!s.request("preview cursor unknown").status.success());
     s.ok("pause");
+    assert!(!s.request("preview cursor").status.success());
     s.ok("profile presentation");
     s.ok("reload");
     assert!(s.ok("status").contains("paused=true"));
@@ -94,6 +97,7 @@ fn control_lifecycle() {
     assert!(!s.request("toggle cursor").status.success());
     for bad in [
         defaults.replace("history_rows = 3", "history_rows = 0"),
+        defaults.replace("ripples = true", "ripples = 3"),
         defaults.replace("bottom-right", "outside"),
         defaults.replace("active", "cursor"),
         defaults.replace("active", ""),

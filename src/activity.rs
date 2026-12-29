@@ -106,6 +106,12 @@ const BUTTONS: [K; 5] = [
     K::BTN_EXTRA,
 ];
 
+pub fn button_press(event: InputEvent) -> Option<usize> {
+    match event.destructure() {
+        E::Key(_, key, 1) => BUTTONS.iter().position(|b| *b == key),
+        _ => None,
+    }
+}
 pub fn needs_check(event: InputEvent) -> bool {
     matches!(
         event.destructure(),
@@ -331,7 +337,7 @@ impl Activity {
         self.refresh()
     }
 }
-pub fn devices(keyboard: bool, mouse: bool) -> Result<Vec<Device>> {
+pub fn devices(keyboard: bool, mouse: bool, cursor_clicks: bool) -> Result<Vec<Device>> {
     let mut out = vec![];
     let mut found = [false; 2];
     for entry in fs::read_dir("/dev/input")? {
@@ -353,7 +359,7 @@ pub fn devices(keyboard: bool, mouse: bool) -> Result<Vec<Device>> {
         };
         if let Some(keys) = device.supported_keys() {
             let kb = keyboard && keys.contains(K::KEY_A);
-            let pointer = mouse && keys.contains(K::BTN_LEFT);
+            let pointer = (mouse || cursor_clicks) && keys.contains(K::BTN_LEFT);
             if kb || pointer {
                 found[0] |= kb;
                 found[1] |= pointer;

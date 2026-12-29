@@ -1,11 +1,15 @@
 use crate::{surface::Halo, theme::Palette, Point, Result};
 
-const RADIUS: i32 = 60;
+pub(crate) const RADIUS: i32 = 60;
 const PADDING: i32 = 24;
-const SIDE: i32 = 2 * (RADIUS + PADDING);
+pub(crate) const SIDE: i32 = 2 * (RADIUS + PADDING);
 
-fn raster() -> Vec<u8> {
-    let color = Palette::Aurora.values()[0];
+pub(crate) fn premultiply(color: u32, alpha: u32) -> [u8; 4] {
+    let channel = |shift: u32| (((color >> shift) & 255) * alpha + 127) / 255;
+    (alpha << 24 | channel(16) << 16 | channel(8) << 8 | channel(0)).to_ne_bytes()
+}
+
+pub(crate) fn raster(color: u32, active: bool) -> Vec<u8> {
     let mut bytes = Vec::with_capacity((SIDE * SIDE * 4) as usize);
     for y in 0..SIDE {
         for x in 0..SIDE {
@@ -18,12 +22,16 @@ fn raster() -> Vec<u8> {
             let ambient = glow(10., 13., 0.565);
             let inner = glow(6., 5., 0.855);
             let stroke = (depth + 0.5).min(4. - depth).clamp(0., 1.);
-            let fill = if depth > 0. { 0.02 } else { 0. };
+            let fill = if depth <= 0. {
+                0.
+            } else if active {
+                0.19
+            } else {
+                0.02
+            };
             let alpha = ((1. - (1. - fill) * (1. - stroke) * (1. - inner) * (1. - ambient)) * 255.)
                 .round() as u32;
-            let channel = |shift: u32| (((color >> shift) & 255) * alpha + 127) / 255;
-            let argb = alpha << 24 | channel(16) << 16 | channel(8) << 8 | channel(0);
-            bytes.extend(argb.to_ne_bytes());
+            bytes.extend(premultiply(color, alpha));
         }
     }
     bytes
@@ -50,7 +58,10 @@ impl Preview {
         }
         let surface = match &mut self.surface {
             Some(surface) => surface,
-            None => self.surface.insert(Halo::cursor(SIDE, &raster())?),
+            None => self.surface.insert(Halo::cursor(
+                SIDE,
+                &raster(Palette::Aurora.values()[0], false),
+            )?),
         };
         surface.move_cursor(point, received)?;
         self.submitted = Some(point);
@@ -60,7 +71,7 @@ impl Preview {
 
 #[test]
 fn halo_is_centered_and_premultiplied() {
-    let bytes = raster();
+    let bytes = raster(Palette::Aurora.values()[0], false);
     let pixel =
         |x: i32, y: i32| u32::from_ne_bytes(bytes.as_chunks::<4>().0[(y * SIDE + x) as usize]);
     let center = SIDE / 2;

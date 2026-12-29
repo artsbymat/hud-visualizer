@@ -1,5 +1,6 @@
 mod activity;
 mod benchmark;
+mod cursor;
 mod cursor_preview;
 mod cursor_probe;
 mod daemon;

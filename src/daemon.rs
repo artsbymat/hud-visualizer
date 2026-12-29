@@ -1,5 +1,6 @@
 use crate::{
     activity::{self, Activity, Face, Frame},
+    cursor::{self, Cursor},
     history::History,
     layout::Layout,
     panels::Panels,
@@ -71,6 +72,8 @@ struct Settings {
     profile: Profile,
     keyboard: Keyboard,
     mouse: Module,
+    #[serde(default)]
+    cursor: cursor::Settings,
     animation: Animation,
     #[serde(default)]
     privacy: Privacy,
@@ -125,6 +128,7 @@ struct Controls {
     paused: bool,
     keyboard: Option<bool>,
     mouse: Option<bool>,
+    cursor: Option<bool>,
     profile: Option<Profile>,
 }
 impl Controls {
@@ -168,6 +172,11 @@ impl Controls {
         })
     }
 
+    fn cursor_enabled(&self, c: &Settings) -> bool {
+        self.cursor.unwrap_or(
+            c.cursor.enabled && !matches!(self.profile.unwrap_or(c.profile), Profile::Minimal),
+        )
+    }
     fn enabled(&self, c: &Settings) -> (bool, bool) {
         if self.paused {
             return (false, false);
@@ -299,6 +308,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         Layout::preview()
     };
     let mut panel = Panels::default();
+    let mut cursor = Cursor::default();
     let mut history = History::default();
     let mut commits = 0u64;
     let mut font = None;
@@ -308,6 +318,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
     loop {
         let (kb, mouse) = controls.enabled(&cfg);
         if reset {
+            cursor = Cursor::default();
             panel.clear();
             history.clear();
             devices.clear();
@@ -318,9 +329,13 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             denied = false;
             if let Some(m) = &monitor {
                 access = m.access(&cfg.privacy);
+                if access == Access::Allowed && !controls.paused && controls.cursor_enabled(&cfg) {
+                    cursor.start(m, &cfg.privacy);
+                }
             }
-            if access == Access::Allowed && (kb || mouse) {
-                match activity::devices(kb, mouse) {
+            let clicks = cursor.tracking() && cfg.cursor.ripples;
+            if access == Access::Allowed && (kb || mouse || clicks) {
+                match activity::devices(kb, mouse, clicks) {
                     Ok(found) => devices = found,
                     Err(_) => {
                         denied = true;
@@ -346,6 +361,8 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         }
         let display_index = fds.len();
         panel.poll(&mut fds);
+        let cursor_start = fds.len();
+        cursor.poll(&mut fds);
         let device_start = fds.len();
         fds.extend(devices.iter().map(|d| PollFd::new(d, PollFlags::IN)));
         let timeout = history
@@ -353,6 +370,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             .filter(|_| !panel.pending())
             .into_iter()
             .chain(reload_at)
+            .chain(cursor.next(Instant::now()))
             .min()
             .map(|end: Instant| Timespec::try_from(end.saturating_duration_since(Instant::now())))
             .transpose()?;
@@ -422,9 +440,12 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         }
         let ready: Vec<_> = fds.iter().map(|fd| fd.revents()).collect();
         drop(fds);
-        if panel.dispatch(&ready[display_index..device_start]).is_err() {
+        if panel.dispatch(&ready[display_index..cursor_start]).is_err() {
             reset = true;
             continue;
+        }
+        if cursor.dispatch(&ready[cursor_start..device_start]).is_err() {
+            cursor.disable();
         }
         let mut clear = false;
         let mut push = |frame: Frame| {
@@ -447,12 +468,18 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                     reset = false;
                     format!(
                         "paused={} profile={:?} keyboard={kb} mouse={mouse} capture={} visible={} \
-                         cursor=blocked session={access:?} input_unavailable={denied} reload_error={failed} xkb={} commits={commits}",
+                         cursor={} session={access:?} input_unavailable={denied} reload_error={failed} xkb={} commits={commits}",
                         controls.paused,
                         controls.profile.unwrap_or(cfg.profile),
                         live && !devices.is_empty(),
-                        panel.visible(), activity.layout.mapped()
+                        panel.visible(),
+                        cursor.status(),
+                        activity.layout.mapped()
                     )
+                }
+                "v1 toggle cursor" if live => {
+                    controls.cursor = Some(!controls.cursor_enabled(&cfg));
+                    "ok".into()
                 }
                 "v1 stop" => {
                     let _ = stream.write_all(b"stopped");
@@ -473,6 +500,18 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                 "v1 preview" | "v1 preview history" if !access.allows_display() => {
                     reset = false;
                     "error: session suppressed".into()
+                }
+                command
+                    if !live && !controls.paused && command.starts_with("v1 preview cursor") =>
+                {
+                    reset = false;
+                    match cursor::demo_button(command) {
+                        Some(button) => {
+                            cursor.demo(button, cfg.colors, Instant::now());
+                            "ok".into()
+                        }
+                        None => "error: invalid cursor preview".into(),
+                    }
                 }
                 "v1 preview history" if kb => {
                     reset = false;
@@ -504,6 +543,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                 },
             };
             if reset {
+                cursor = Cursor::default();
                 panel.clear();
                 history.clear();
                 devices.clear();
@@ -536,6 +576,9 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                                 }
                                 verified = true;
                             }
+                            if cursor.tracking() && cfg.cursor.ripples {
+                                cursor.input(event, cfg.colors);
+                            }
                             if let Some(frame) = activity.feed(index, event, kb, mouse) {
                                 push(frame)
                             }
@@ -556,20 +599,34 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         let now = Instant::now();
         if clear {
             panel.clear();
+            if reply.is_none() {
+                reset = true;
+                continue;
+            }
         }
-        if panel.advance(&mut history, now) {
+        let draw_cursor = cursor.next(now).is_some_and(|end| end <= now);
+        let draw_panel = panel.advance(&mut history, now);
+        if draw_cursor || (draw_panel && !history.rows.is_empty()) {
+            if let Some(m) = &mut monitor {
+                if m.drain(&cfg.privacy, access)? || m.access(&cfg.privacy) != Access::Allowed {
+                    if let Some((mut stream, _)) = reply {
+                        let _ = stream.write_all(b"error: session changed");
+                    }
+                    reset = true;
+                    continue;
+                }
+            }
+        }
+        if draw_cursor && cursor.draw(now, cfg.colors).is_err() {
+            cursor.disable();
+            if let Some((_, message)) = &mut reply {
+                *message = "error: cursor unavailable".into();
+            }
+        }
+        if draw_panel {
             if history.rows.is_empty() {
                 panel.clear();
             } else {
-                if let Some(m) = &mut monitor {
-                    if m.drain(&cfg.privacy, access)? || m.access(&cfg.privacy) != Access::Allowed {
-                        if let Some((mut stream, _)) = reply {
-                            let _ = stream.write_all(b"error: session changed");
-                        }
-                        reset = true;
-                        continue;
-                    }
-                }
                 let rendered = (|| -> Result<()> {
                     if font.is_none() {
                         font = Some(render::font()?)
@@ -608,7 +665,8 @@ pub fn run(args: &[String]) -> Result<()> {
         println!(
             "hudv [daemon [--activity]]
 hudv status | pause | resume | preview [history] | reload | stop
-hudv toggle [keyboard|mouse]
+hudv toggle [keyboard|mouse|cursor]
+hudv preview cursor [left|right|middle|back|forward]
 hudv profile tutorial|presentation|minimal
 hudv benchmark <seconds>
 hudv cursor-preview [seconds] (default 15, range 1..60)
@@ -678,4 +736,18 @@ fn history_mode_accepts_omitted_keyboard_defaults() {
     let disabled: Settings =
         toml::from_str(&config.replace("[keyboard]", "[keyboard]\nenabled = false")).unwrap();
     assert!(!disabled.keyboard.enabled);
+}
+
+#[test]
+fn cursor_defaults_and_profile_override() {
+    let mut settings: Settings = toml::from_str(include_str!("../config/default.toml")).unwrap();
+    let mut controls = Controls::default();
+    assert!(!controls.cursor_enabled(&settings));
+    settings.cursor.enabled = true;
+    assert!(controls.cursor_enabled(&settings));
+    controls.update(&settings, "v1 profile minimal");
+    assert!(!controls.cursor_enabled(&settings));
+    controls.cursor = Some(true);
+    assert!(controls.cursor_enabled(&settings));
+    assert_eq!(controls.enabled(&settings), (true, false));
 }

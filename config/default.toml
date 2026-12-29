@@ -16,6 +16,10 @@ history_rows = 3
 [mouse]
 enabled = true
 
+[cursor]
+enabled = false
+ripples = true
+
 [animation]
 display_duration = 1500
 

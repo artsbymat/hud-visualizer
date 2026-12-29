@@ -189,7 +189,7 @@ impl Comparisons {
 }
 
 fn connect(
-    monitor: &mut Monitor,
+    monitor: &Monitor,
     privacy: &Privacy,
 ) -> Result<(Probe, wayland_client::EventQueue<Probe>)> {
     let connection = Connection::connect_to_env()?;
@@ -209,13 +209,56 @@ fn connect(
     let manager: ExtImageCopyCaptureManagerV1 = globals.bind(q, 1..=1, ())?;
     let mut state = Probe::default();
     queue.roundtrip(&mut state)?;
-    state.verify(monitor, privacy)?;
+    if state.invalid || !state.pointer || monitor.access(privacy) != Access::Allowed {
+        return Err("cursor session unavailable".into());
+    }
     let pointer = seat.get_pointer(q, ());
     let source = sources.create_source(&output, q, ());
     let _session = manager.create_pointer_cursor_session(&source, &pointer, q, ());
     queue.roundtrip(&mut state)?;
-    state.verify(monitor, privacy)?;
+    if state.invalid || !state.pointer {
+        return Err("cursor session lost".into());
+    }
     Ok((state, queue))
+}
+
+pub struct Tracker {
+    state: Probe,
+    queue: wayland_client::EventQueue<Probe>,
+}
+impl Tracker {
+    pub fn start(monitor: &Monitor, privacy: &Privacy) -> Result<Self> {
+        if std::env::var_os("WAYLAND_DEBUG").is_some() {
+            return Err("cursor metadata logging enabled".into());
+        }
+        crate::session::probe_origin()?;
+        let (state, queue) = connect(monitor, privacy)?;
+        if state.last.is_none() {
+            return Err("cursor metadata unavailable".into());
+        }
+        Ok(Self { state, queue })
+    }
+    pub fn position(&self) -> Option<Point> {
+        self.state.last
+    }
+    pub fn poll(&self) -> PollFd<'_> {
+        PollFd::new(&self.queue, PollFlags::IN)
+    }
+    pub fn dispatch(&mut self, flags: PollFlags) -> Result<()> {
+        if flags.intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL) {
+            return Err("cursor session disconnected".into());
+        }
+        if flags.contains(PollFlags::IN) {
+            if let Some(read) = self.queue.prepare_read() {
+                read.read()?;
+            }
+            self.queue.dispatch_pending(&mut self.state)?;
+            if self.state.invalid || !self.state.pointer {
+                return Err("cursor session changed".into());
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -251,7 +294,8 @@ pub fn run(privacy: &Privacy, config: &Path, seconds: u64, mode: Mode) -> Result
         return Err("cursor probe requires an eligible session".into());
     }
     let origin = crate::session::probe_origin()?;
-    let (mut state, mut queue) = connect(&mut monitor, privacy)?;
+    let (mut state, mut queue) = connect(&monitor, privacy)?;
+    state.verify(&mut monitor, privacy)?;
     let reference = || -> Result<Point> {
         let (x, y) = crate::position()?;
         Ok((x.saturating_sub(origin.0), y.saturating_sub(origin.1)))
