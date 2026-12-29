@@ -183,4 +183,8 @@ cd target/arch
 makepkg
 ```
 
-This snapshot is for local testing. Public distribution needs a project license, dependency notices, a published source archive, maintainer details and a clean chroot check. The repository does not specify a license for the project.
+This snapshot is for local testing. Public distribution needs dependency notices, a published source archive, maintainer details and a clean chroot check.
+
+## License
+
+HUD Visualizer is licensed under the [MIT License](LICENSE).
