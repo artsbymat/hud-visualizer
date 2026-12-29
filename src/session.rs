@@ -82,7 +82,7 @@ fn hyprland_dir() -> Result<PathBuf> {
             .join(signature),
     )
 }
-pub fn probe_origin() -> Result<crate::Point> {
+pub fn probe_origin() -> Result<(crate::Point, f64)> {
     #[derive(Deserialize)]
     struct Output {
         x: i32,
@@ -92,8 +92,8 @@ pub fn probe_origin() -> Result<crate::Point> {
     }
     let outputs: Vec<Output> = query(&hyprland_dir()?.join(".socket.sock"), b"j/monitors")?;
     match outputs.as_slice() {
-        [o] if o.scale == 1. && o.transform == 0 => Ok((o.x, o.y)),
-        _ => Err("cursor probe requires one unrotated output at scale 1".into()),
+        [o] if (1.0..=2.).contains(&o.scale) && o.transform == 0 => Ok(((o.x, o.y), o.scale)),
+        _ => Err("cursor probe requires one unrotated output at scale 1..2".into()),
     }
 }
 pub fn monitors() -> Vec<crate::panels::Monitor> {

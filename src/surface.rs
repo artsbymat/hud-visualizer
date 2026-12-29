@@ -217,17 +217,8 @@ impl Halo {
         )?);
         Ok(halo)
     }
-    pub fn cursor(side: i32, bytes: &[u8]) -> Result<Self> {
-        let mut halo = Self::map((side, side), None, true, None, CURSOR_LAYER)?;
-        halo.buffer = Some(Self::buffer(
-            &halo.shm,
-            &halo.queue.handle(),
-            side,
-            side,
-            bytes,
-        )?);
-        halo.allocations = 1;
-        Ok(halo)
+    pub fn cursor(side: i32) -> Result<Self> {
+        Self::map((side, side), None, true, None, CURSOR_LAYER)
     }
     pub fn cursor_layer(side: i32) -> Result<Self> {
         Self::map((side, side), None, false, None, CURSOR_LAYER)
@@ -298,7 +289,9 @@ impl Halo {
         let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ())?;
         let layers: shell::ZwlrLayerShellV1 = globals.bind(q, 1..=4, ())?;
         let surface = comp.create_surface(q, ());
-        let viewport = hud.and_then(|_| output::setup(&globals, q, &surface));
+        let viewport = (hud.is_some() || namespace == CURSOR_LAYER)
+            .then(|| output::setup(&globals, q, &surface))
+            .flatten();
         let mut state = State::default();
         state.outputs.ids = globals.contents().with_list(|list| {
             list.iter()

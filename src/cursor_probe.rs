@@ -36,6 +36,7 @@ struct Probe {
     enters: usize,
     leaves: usize,
     positions: usize,
+    scale: Option<f64>,
     last: Option<Point>,
     received: u64,
     first: Option<Point>,
@@ -43,6 +44,10 @@ struct Probe {
     first_change: Option<Instant>,
 }
 
+fn logical((x, y): Point, scale: f64) -> Point {
+    let convert = |v| (f64::from(v) / scale).round() as i32;
+    (convert(x), convert(y))
+}
 fn distance(a: Point, b: Point) -> f64 {
     (f64::from(a.0) - f64::from(b.0)).hypot(f64::from(a.1) - f64::from(b.1))
 }
@@ -60,7 +65,7 @@ impl Probe {
                 self.last = None;
             }
             cursor::Event::Position { x, y } if self.inside => {
-                let point = (x, y);
+                let point = logical((x, y), self.scale.unwrap_or(1.));
                 let start = *self.first.get_or_insert(point);
                 if point != start {
                     self.first_change.get_or_insert_with(Instant::now);
@@ -191,6 +196,7 @@ impl Comparisons {
 fn connect(
     monitor: &Monitor,
     privacy: &Privacy,
+    scale: f64,
 ) -> Result<(Probe, wayland_client::EventQueue<Probe>)> {
     let connection = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<Probe>(&connection)?;
@@ -207,7 +213,10 @@ fn connect(
     let seat: wl_seat::WlSeat = globals.bind(q, 1..=7, ())?;
     let sources: ExtOutputImageCaptureSourceManagerV1 = globals.bind(q, 1..=1, ())?;
     let manager: ExtImageCopyCaptureManagerV1 = globals.bind(q, 1..=1, ())?;
-    let mut state = Probe::default();
+    let mut state = Probe {
+        scale: Some(scale),
+        ..Default::default()
+    };
     queue.roundtrip(&mut state)?;
     if state.invalid || !state.pointer || monitor.access(privacy) != Access::Allowed {
         return Err("cursor session unavailable".into());
@@ -231,8 +240,8 @@ impl Tracker {
         if std::env::var_os("WAYLAND_DEBUG").is_some() {
             return Err("cursor metadata logging enabled".into());
         }
-        crate::session::probe_origin()?;
-        let (state, queue) = connect(monitor, privacy)?;
+        let (_, scale) = crate::session::probe_origin()?;
+        let (state, queue) = connect(monitor, privacy, scale)?;
         if state.last.is_none() {
             return Err("cursor metadata unavailable".into());
         }
@@ -294,8 +303,8 @@ pub fn run(privacy: &Privacy, config: &Path, seconds: u64, mode: Mode) -> Result
     if monitor.access(privacy) != Access::Allowed {
         return Err("cursor probe requires an eligible session".into());
     }
-    let origin = crate::session::probe_origin()?;
-    let (mut state, mut queue) = connect(&monitor, privacy)?;
+    let (origin, scale) = crate::session::probe_origin()?;
+    let (mut state, mut queue) = connect(&monitor, privacy, scale)?;
     state.verify(&mut monitor, privacy)?;
     let reference = || -> Result<Point> {
         let (x, y) = crate::position()?;
@@ -459,7 +468,7 @@ pub fn run(privacy: &Privacy, config: &Path, seconds: u64, mode: Mode) -> Result
     let point = state
         .last
         .ok_or("no current cursor metadata; check cursorpos permission and compositor support")?;
-    if crate::session::probe_origin()? != origin {
+    if crate::session::probe_origin()? != (origin, scale) {
         return Err("output geometry changed".into());
     }
     println!("final_error_px={:.2}", distance(point, reference()?));
@@ -508,5 +517,13 @@ fn invalid_durations_fail_before_connecting() {
                 .to_string(),
             "cursor probe duration must be 1..60 seconds"
         );
+    }
+}
+
+#[test]
+fn transformed_pixels_are_converted_once() {
+    for scale in [1., 1.25, 1.5, 1.75, 2.] {
+        let x = (scale * 120.) as i32;
+        assert_eq!(logical((x, -x), scale), (120, -120));
     }
 }

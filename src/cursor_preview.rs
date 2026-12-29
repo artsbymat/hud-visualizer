@@ -1,16 +1,28 @@
-use crate::{cursor::Settings, surface::Halo, Point, Result};
+use crate::{
+    cursor::Settings,
+    render::{Image, Scale},
+    surface::Halo,
+    Point, Result,
+};
 
 pub(crate) fn premultiply(color: u32, alpha: u32) -> [u8; 4] {
     let channel = |shift: u32| (((color >> shift) & 255) * alpha + 127) / 255;
     (alpha << 24 | channel(16) << 16 | channel(8) << 8 | channel(0)).to_ne_bytes()
 }
 
-pub(crate) fn raster(style: &Settings, color: u32, active: bool, alpha: u8) -> Vec<u8> {
-    let side = style.side();
+pub(crate) fn raster(
+    style: &Settings,
+    color: u32,
+    active: bool,
+    alpha: u8,
+    scale: Scale,
+) -> Vec<u8> {
+    let side = scale.px(style.side());
+    let factor = side as f32 / style.side() as f32;
     let mut bytes = Vec::with_capacity((side * side * 4) as usize);
     for y in 0..side {
         for x in 0..side {
-            let offset = |v: i32| v as f32 + 0.5 - (side / 2) as f32;
+            let offset = |v: i32| (v as f32 + 0.5 - side as f32 / 2.) / factor;
             let depth = style.size as f32 / 2. - style.shape.distance(offset(x), offset(y));
             let glow = |width: f32, blur: f32, opacity: f32| {
                 if !style.glow {
@@ -24,8 +36,8 @@ pub(crate) fn raster(style: &Settings, color: u32, active: bool, alpha: u8) -> V
             };
             let ambient = glow(10., 13., 0.565);
             let inner = glow(6., 5., 0.855);
-            let stroke = (depth + 0.5)
-                .min(style.thickness as f32 - depth)
+            let stroke = (depth * factor + 0.5)
+                .min((style.thickness as f32 - depth) * factor + 0.5)
                 .clamp(0., 1.);
             let fill = if depth <= 0. {
                 0.
@@ -59,7 +71,8 @@ impl Preview {
         }
     }
     pub fn needs_commit(&self, point: Point) -> bool {
-        self.submitted != Some(point) && !self.surface.as_ref().is_some_and(Halo::pending)
+        (self.submitted != Some(point) || self.surface.as_ref().is_some_and(Halo::needs_redraw))
+            && !self.surface.as_ref().is_some_and(Halo::pending)
     }
     pub fn update(&mut self, position: Option<Point>, received: u64) -> Result<()> {
         let Some(point) = position else {
@@ -72,12 +85,28 @@ impl Preview {
         }
         let surface = match &mut self.surface {
             Some(surface) => surface,
-            None => self.surface.insert(Halo::cursor(
-                self.style.side(),
-                &raster(&self.style, self.style.idle, false, 255),
-            )?),
+            None => self.surface.insert(Halo::cursor(self.style.side())?),
         };
-        surface.move_cursor(point, received)?;
+        if surface.needs_redraw() {
+            let stamp = crate::benchmark::Timing {
+                frame: crate::benchmark::timestamp(),
+                event: (self.submitted != Some(point)).then_some(received),
+            };
+            let scale = surface.scale();
+            let side = self.style.side();
+            surface.center(point);
+            surface.measure(
+                Image {
+                    width: side,
+                    height: side,
+                    scale,
+                    bytes: raster(&self.style, self.style.idle, false, 255, scale),
+                },
+                stamp,
+            )?;
+        } else {
+            surface.move_cursor(point, received)?;
+        }
         self.submitted = Some(point);
         Ok(())
     }
@@ -87,7 +116,7 @@ impl Preview {
 fn halo_is_centered_and_premultiplied() {
     let style = Settings::default();
     let side = style.side();
-    let bytes = raster(&style, style.idle, false, 255);
+    let bytes = raster(&style, style.idle, false, 255, Scale::default());
     let pixel =
         |x: i32, y: i32| u32::from_ne_bytes(bytes.as_chunks::<4>().0[(y * side + x) as usize]);
     let center = side / 2;

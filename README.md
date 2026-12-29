@@ -92,7 +92,7 @@ info = "primary"
 
 ## Experimental cursor halo
 
-With `hudv daemon --activity` running, use `hudv toggle cursor` in another terminal and check `hudv status`. To enable tracking at startup, set `enabled = true` under `[cursor]`. Tracking requires one seat, one unrotated scale-1 output and access to Wayland cursor-session metadata. If tracking is unavailable, the keyboard and mouse HUD can still run.
+With `hudv daemon --activity` running, use `hudv toggle cursor` in another terminal and check `hudv status`. To enable tracking at startup, set `enabled = true` under `[cursor]`. Tracking requires one seat, one unrotated output at scale 1–2 and access to Wayland cursor-session metadata. Physical cursor buffers use the preferred surface scale. Hotspots round to the nearest logical pixel. Fractional alignment still needs hardware verification. If tracking is unavailable, the keyboard and mouse HUD can still run.
 
 Click effects use mouse button events even when the mouse panel is hidden. Set both `ripples = false` and `hold = false` for the ring alone. Movement and click modes still read buttons for visibility. The ring stays tinted while a button is held, including during a drag. The most recently pressed button still held determines the color. Each click effect stays at the latest known cursor position when the daemon processes the press. Rapid movement can offset it from the actual click. Up to four effects overlap.
 
@@ -127,7 +127,7 @@ The preview reports elapsed time from receiving the latest position metadata to 
 
 ## Cursor metadata diagnostic
 
-Run `hudv cursor-probe 10` in an eligible Hyprland session with one seat and one unrotated scale-1 output. The duration is 1–60 seconds. This independent foreground diagnostic ends at the deadline or on interruption. Stop it with Ctrl+C. Daemon controls such as pause apply only to the daemon.
+Run `hudv cursor-probe 10` in an eligible Hyprland session with one seat and one unrotated output at scale 1–2. The duration is 1–60 seconds. This independent foreground diagnostic ends at the deadline or on interruption. Stop it with Ctrl+C. Daemon controls such as pause apply only to the daemon.
 
 The probe uses Wayland cursor-session metadata without requesting desktop or cursor images, opening evdev or moving the pointer. It compares the latest output-local hotspot with Hyprland cursorpos at the start and end when available. It requires cursorpos permission. The presence of both capture managers in `hudv protocols` does not establish access. Leave WAYLAND_DEBUG unset.
 

@@ -3,7 +3,7 @@ use crate::{
     activity::{self, Face},
     cursor_preview::raster,
     cursor_probe::Tracker,
-    render::Image,
+    render::{Image, Scale},
     session::{Monitor, Privacy},
     surface::Halo,
     theme::Colors,
@@ -288,16 +288,18 @@ impl Click {
         };
         let t = now.saturating_duration_since(self.start).as_secs_f32()
             / style.lifetime().as_secs_f32();
-        layer.replace(effect_frame(style, self.color, t))
+        layer.replace(effect_frame(style, self.color, t, layer.scale()))
     }
 }
 
-fn effect_frame(style: &Settings, color: u32, t: f32) -> Image {
+fn effect_frame(style: &Settings, color: u32, t: f32, scale: Scale) -> Image {
     let side = style.effect_side();
     let radius = style.size as f32 / 2.;
     let pulse = radius * (1. + 0.24 * (std::f32::consts::PI * t).sin());
 
-    let mut bytes = vec![0; (side * side * 4) as usize];
+    let pixels = scale.px(side);
+    let factor = pixels as f32 / side as f32;
+    let mut bytes = vec![0; (pixels * pixels * 4) as usize];
     let radii = [
         (style.ripple_expansion - 1.) * 28. / 53.,
         style.ripple_expansion - 1.,
@@ -305,23 +307,24 @@ fn effect_frame(style: &Settings, color: u32, t: f32) -> Image {
     .map(|growth| radius * (1. + growth * (1. - (1. - t).powi(2))));
     let strength = [0.9 * (1. - t), 0.7 * (1. - t).powi(2)];
     for (i, pixel) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let offset = |v: i32| v as f32 + 0.5 - side as f32 / 2.;
-        let x = offset(i as i32 % side);
-        let y = offset(i as i32 / side);
+        let offset = |v: i32| (v as f32 + 0.5 - pixels as f32 / 2.) / factor;
+        let x = offset(i as i32 % pixels);
+        let y = offset(i as i32 / pixels);
         let r = style.shape.distance(x, y);
         let wave = |j: usize| {
             strength[j]
-                * ((style.ripple_thickness as f32 + 1.) / 2. - (r - radii[j]).abs()).clamp(0., 1.)
+                * ((style.ripple_thickness as f32 / 2. - (r - radii[j]).abs()) * factor + 0.5)
+                    .clamp(0., 1.)
         };
         let coverage = match style.effect {
             Effect::Ripple => 1. - (1. - wave(0)) * (1. - wave(1)),
             Effect::Pulse => {
-                (pulse - r + 0.5)
-                    .min(r - pulse + style.thickness as f32 + 0.5)
+                ((pulse - r) * factor + 0.5)
+                    .min((r - pulse + style.thickness as f32) * factor + 0.5)
                     .clamp(0., 1.)
                     * (1. - t * t)
             }
-            Effect::Flash => (radius - r + 0.5).clamp(0., 1.) * 0.65 * (1. - t).powi(3),
+            Effect::Flash => ((radius - r) * factor + 0.5).clamp(0., 1.) * 0.65 * (1. - t).powi(3),
             Effect::None => 0.,
         };
         let alpha = (255. * style.opacity * coverage).round() as u32;
@@ -332,7 +335,7 @@ fn effect_frame(style: &Settings, color: u32, t: f32) -> Image {
     Image {
         width: side,
         height: side,
-        scale: Default::default(),
+        scale,
         bytes,
     }
 }
@@ -515,9 +518,12 @@ impl Cursor {
                 (point, self.tint(now), alpha)
             })
     }
+    fn dirty(&self) -> bool {
+        self.ring.as_ref().is_some_and(Halo::needs_redraw)
+    }
     pub fn next(&self, now: Instant) -> Option<Instant> {
         let target = self.target(now);
-        if target != self.submitted
+        if (target != self.submitted || self.dirty())
             && (target.is_none() || !self.ring.as_ref().is_some_and(Halo::pending))
         {
             return Some(now);
@@ -611,27 +617,31 @@ impl Cursor {
             .retain(|c| now < c.start + self.style.lifetime());
         self.visibility.advance(&self.style, now);
         if let Some(target) = self.target(now) {
-            if self.submitted != Some(target) && !self.ring.as_ref().is_some_and(Halo::pending) {
+            if (self.submitted != Some(target) || self.dirty())
+                && !self.ring.as_ref().is_some_and(Halo::pending)
+            {
                 let ring = match &mut self.ring {
                     Some(layer) => layer,
                     None => self.ring.insert(Halo::cursor_layer(self.style.side())?),
                 };
                 ring.center(target.0);
-                if self
-                    .submitted
-                    .is_none_or(|last| last.1 != target.1 || last.2 != target.2)
+                if ring.needs_redraw()
+                    || self
+                        .submitted
+                        .is_none_or(|last| last.1 != target.1 || last.2 != target.2)
                 {
                     let bytes = raster(
                         &self.style,
                         target.1.unwrap_or(self.style.idle),
                         target.1.is_some(),
                         target.2,
+                        ring.scale(),
                     );
                     ring.replace(Image {
                         width: self.style.side(),
                         height: self.style.side(),
                         bytes,
-                        scale: Default::default(),
+                        scale: ring.scale(),
                     })?;
                 } else {
                     ring.commit_position()?;
@@ -691,7 +701,7 @@ mod tests {
                 style.validate(colors).unwrap();
                 assert_eq!(style.idle, 0xff3300);
                 let side = style.side() as usize;
-                let ring = raster(&style, style.idle, false, 255);
+                let ring = raster(&style, style.idle, false, 255, Scale::default());
                 let alpha =
                     |x| u32::from_ne_bytes(ring.as_chunks::<4>().0[side / 2 * side + x]) >> 24;
                 assert_eq!(alpha(side / 2 + 41usize), 0);
@@ -701,12 +711,12 @@ mod tests {
                 cursor.demo(1, colors, now);
                 assert_eq!(cursor.tint(now), Some(colors.0[1]));
                 assert_eq!(cursor.clicks.is_empty(), effect == "none");
-                let frame = effect_frame(&style, style.idle, 0.5);
+                let frame = effect_frame(&style, style.idle, 0.5, Scale::default());
                 assert_eq!(frame.bytes.iter().all(|v| *v == 0), effect == "none");
                 assert!(frame.bytes[..frame.width as usize * 4]
                     .iter()
                     .all(|v| *v == 0));
-                assert!(effect_frame(&style, style.idle, 1.)
+                assert!(effect_frame(&style, style.idle, 1., Scale::default())
                     .bytes
                     .iter()
                     .all(|v| *v == 0));
@@ -794,7 +804,7 @@ mod tests {
         let color = Palette::Aurora.values()[1];
         let style = Settings::default();
         let side = style.effect_side();
-        let middle = effect_frame(&style, color, 0.5);
+        let middle = effect_frame(&style, color, 0.5, Scale::default());
         let center = side / 2;
         let alpha = |r: i32| {
             u32::from_ne_bytes(
@@ -805,13 +815,13 @@ mod tests {
         assert!(alpha(72) > alpha(83) && alpha(83) > 0);
         assert_eq!(alpha(78), 0);
         assert_eq!(alpha(95), 0);
-        assert!(effect_frame(&style, color, 1.)
+        assert!(effect_frame(&style, color, 1., Scale::default())
             .bytes
             .iter()
             .all(|b| *b == 0));
         assert_ne!(
-            raster(&style, color, true, 255),
-            raster(&style, color, false, 255)
+            raster(&style, color, true, 255, Scale::default()),
+            raster(&style, color, false, 255, Scale::default())
         );
     }
 }
@@ -975,4 +985,32 @@ fn preview_flags_and_gestures_are_temporary() {
         );
     }
     assert!(base.effect == Effect::Ripple);
+}
+
+#[test]
+fn scaled_cursor_geometry_stays_centered_and_bounded() {
+    for units in [120, 150, 180, 210, 240] {
+        let scale = Scale::new(units);
+        for shape in [Shape::Circle, Shape::Squircle, Shape::Rhombus] {
+            let mut style = Settings {
+                shape,
+                size: 98,
+                ..Default::default()
+            };
+            let ring = raster(&style, style.idle, true, 200, scale);
+            let side = scale.px(style.side()) as usize;
+            assert_eq!(ring.len(), side * side * 4);
+            let pixels = ring.as_chunks::<4>().0;
+            assert_eq!(pixels[0], [0; 4]);
+            assert!(pixels.iter().eq(pixels.iter().rev()));
+            for effect in [Effect::Ripple, Effect::Pulse, Effect::Flash] {
+                style.effect = effect;
+                let image = effect_frame(&style, style.idle, 0.5, scale);
+                let w = scale.px(image.width) as usize;
+                assert_eq!(image.bytes.len(), w * w * 4);
+                assert!(image.bytes[..4 * w].iter().all(|b| *b == 0));
+                assert!(image.bytes.iter().any(|b| *b != 0));
+            }
+        }
+    }
 }
