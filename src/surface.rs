@@ -220,8 +220,14 @@ impl Halo {
     pub fn cursor(side: i32) -> Result<Self> {
         Self::map((side, side), None, true, None, CURSOR_LAYER)
     }
-    pub fn cursor_layer(side: i32) -> Result<Self> {
-        Self::map((side, side), None, false, None, CURSOR_LAYER)
+    pub fn cursor_layer(side: i32, output: Option<&str>) -> Result<Self> {
+        Self::map(
+            (side, side),
+            None,
+            false,
+            output.map(|name| (name, (i32::MAX, i32::MAX))),
+            CURSOR_LAYER,
+        )
     }
     pub fn center(&self, (x, y): Point) {
         let half = self.logical.0 / 2;
@@ -310,7 +316,10 @@ impl Halo {
         } else {
             None
         };
-        if target.is_some() && output.is_none() && !state.outputs.names.is_empty() {
+        if target.is_some()
+            && output.is_none()
+            && (namespace == CURSOR_LAYER || !state.outputs.names.is_empty())
+        {
             return Err("selected output disconnected".into());
         }
         let bounds = target.map_or((i32::MAX, i32::MAX), |(_, b)| b);

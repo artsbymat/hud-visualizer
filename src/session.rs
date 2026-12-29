@@ -82,18 +82,32 @@ fn hyprland_dir() -> Result<PathBuf> {
             .join(signature),
     )
 }
-pub fn probe_origin() -> Result<(crate::Point, f64)> {
-    #[derive(Deserialize)]
-    struct Output {
-        x: i32,
-        y: i32,
-        scale: f64,
-        transform: u8,
+#[derive(Deserialize)]
+pub struct CursorOutput {
+    pub name: String,
+    x: i32,
+    y: i32,
+    pub scale: f64,
+    transform: u8,
+}
+pub fn cursor_outputs() -> Result<Vec<CursorOutput>> {
+    let outputs: Vec<CursorOutput> = query(&hyprland_dir()?.join(".socket.sock"), b"j/monitors")?;
+    if !(1..=16).contains(&outputs.len())
+        || outputs.iter().enumerate().any(|(i, o)| {
+            o.name.is_empty()
+                || o.transform != 0
+                || !(1.0..=2.).contains(&o.scale)
+                || outputs[..i].iter().any(|other| other.name == o.name)
+        })
+    {
+        return Err("cursor requires named unrotated outputs at scale 1..2".into());
     }
-    let outputs: Vec<Output> = query(&hyprland_dir()?.join(".socket.sock"), b"j/monitors")?;
-    match outputs.as_slice() {
-        [o] if (1.0..=2.).contains(&o.scale) && o.transform == 0 => Ok(((o.x, o.y), o.scale)),
-        _ => Err("cursor probe requires one unrotated output at scale 1..2".into()),
+    Ok(outputs)
+}
+pub fn probe_origin() -> Result<(crate::Point, f64)> {
+    match cursor_outputs()?.as_slice() {
+        [o] => Ok(((o.x, o.y), o.scale)),
+        _ => Err("cursor probe requires one output".into()),
     }
 }
 pub fn monitors() -> Vec<crate::panels::Monitor> {
@@ -126,6 +140,7 @@ fn active(text: &str) -> bool {
             .any(|line| matches!(line, "LOCKED_HINT=1" | "LOCKED_HINT=yes"))
 }
 pub struct Monitor {
+    pub monitor_focus: bool,
     pub events: UnixStream,
     pub watch: i32,
     session: PathBuf,
@@ -153,6 +168,7 @@ impl Monitor {
         let events = UnixStream::connect(runtime.join(".socket2.sock"))?;
         events.set_nonblocking(true)?;
         Ok(Self {
+            monitor_focus: false,
             events,
             watch,
             session: dir.join(id),
@@ -185,7 +201,8 @@ impl Monitor {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     return Ok(match changed {
                         Change::None => false,
-                        Change::Focus => {
+                        Change::MonitorFocus | Change::Focus => {
+                            self.monitor_focus |= changed == Change::MonitorFocus;
                             access != Access::Allowed
                                 || !privacy.excluded_apps.is_empty()
                                 || self.access(privacy) != Access::Allowed
@@ -202,6 +219,7 @@ impl Monitor {
 enum Change {
     None,
     Focus,
+    MonitorFocus,
     Reset,
 }
 // Keep only the event name across reads. Payloads can include private window titles.
@@ -213,7 +231,9 @@ fn transition(prefix: &mut Vec<u8>, bytes: &[u8]) -> Change {
             b'>' if prefix.last() != Some(&b'>') => {
                 changed = changed.max(match prefix.as_slice() {
                     b"activewindow" | b"activewindowv2" => Change::Focus,
-                    b"activelayout" | b"configreloaded" | b"focusedmon" | b"focusedmonv2"
+                    b"focusedmon" | b"focusedmonv2" => Change::MonitorFocus,
+                    b"monitoradded" | b"monitoraddedv2" | b"monitorremoved"
+                    | b"monitorremovedv2" | b"activelayout" | b"configreloaded"
                     | b"sessionlock" | b"locked" | b"lock" | b"unlock" | b"unlocked" => {
                         Change::Reset
                     }
@@ -284,7 +304,7 @@ mod tests {
         );
         assert_eq!(
             transition(&mut prefix, b"focusedmon>>ignored\n"),
-            Change::Reset
+            Change::MonitorFocus
         );
         assert!(prefix.is_empty());
         for events in [
@@ -332,6 +352,7 @@ mod tests {
             ),
         )?;
         let mut monitor = Monitor {
+            monitor_focus: false,
             events,
             watch: 0,
             session,

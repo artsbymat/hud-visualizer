@@ -37,6 +37,8 @@ struct Probe {
     leaves: usize,
     positions: usize,
     scale: Option<f64>,
+    outputs: Vec<Output>,
+    current: Option<usize>,
     last: Option<Point>,
     received: u64,
     first: Option<Point>,
@@ -90,7 +92,53 @@ impl Probe {
     }
 }
 
-delegate_noop!(Probe:ignore wl_output::WlOutput);
+#[derive(Default)]
+struct Output {
+    name: String,
+    scale: f64,
+    inside: bool,
+}
+
+impl Dispatch<wl_output::WlOutput, usize> for Probe {
+    fn event(
+        s: &mut Self,
+        _: &wl_output::WlOutput,
+        event: wl_output::Event,
+        index: &usize,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Name { name } = event {
+            s.outputs[*index].name = name;
+        }
+    }
+}
+impl Probe {
+    fn route(&mut self, index: usize, event: cursor::Event) {
+        match event {
+            cursor::Event::Enter => {
+                self.outputs[index].inside = true;
+                self.current = Some(index);
+            }
+            cursor::Event::Leave => {
+                self.outputs[index].inside = false;
+                if self.current != Some(index) {
+                    return;
+                }
+                self.current = None;
+            }
+            cursor::Event::Position { .. } if self.current == Some(index) => {
+                self.scale = Some(self.outputs[index].scale);
+            }
+            _ => return,
+        }
+        self.update(event);
+    }
+    fn ambiguous(&self) -> bool {
+        self.outputs.iter().filter(|o| o.inside).count() > 1
+    }
+}
+
 delegate_noop!(Probe:ignore wl_pointer::WlPointer);
 delegate_noop!(Probe:ignore ExtImageCaptureSourceV1);
 delegate_noop!(Probe:ignore ExtOutputImageCaptureSourceManagerV1);
@@ -131,16 +179,16 @@ impl Dispatch<wl_seat::WlSeat, ()> for Probe {
         }
     }
 }
-impl Dispatch<cursor::ExtImageCopyCaptureCursorSessionV1, ()> for Probe {
+impl Dispatch<cursor::ExtImageCopyCaptureCursorSessionV1, usize> for Probe {
     fn event(
         s: &mut Self,
         _: &cursor::ExtImageCopyCaptureCursorSessionV1,
         event: cursor::Event,
-        _: &(),
+        index: &usize,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        s.update(event);
+        s.route(*index, event);
     }
 }
 
@@ -196,25 +244,35 @@ impl Comparisons {
 fn connect(
     monitor: &Monitor,
     privacy: &Privacy,
-    scale: f64,
+    expected: &[crate::session::CursorOutput],
 ) -> Result<(Probe, wayland_client::EventQueue<Probe>)> {
     let connection = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<Probe>(&connection)?;
     let q = &queue.handle();
-    let single = globals.contents().with_list(|list| {
-        ["wl_output", "wl_seat"]
-            .iter()
-            .all(|name| list.iter().filter(|g| g.interface == *name).count() == 1)
-    });
-    if !single {
-        return Err("cursor probe requires one output and one seat".into());
-    }
-    let output: wl_output::WlOutput = globals.bind(q, 1..=4, ())?;
+    let outputs = globals.contents().with_list(|list| {
+        if list.iter().filter(|g| g.interface == "wl_seat").count() != 1
+            || list.iter().filter(|g| g.interface == "wl_output").count() != expected.len()
+        {
+            return Err("cursor requires one seat and matching outputs");
+        }
+        list.iter()
+            .filter(|g| g.interface == "wl_output")
+            .enumerate()
+            .map(|(i, g)| {
+                if g.version < 4 {
+                    return Err("cursor requires wl_output names");
+                }
+                Ok(globals
+                    .registry()
+                    .bind::<wl_output::WlOutput, _, _>(g.name, 4, q, i))
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()
+    })?;
     let seat: wl_seat::WlSeat = globals.bind(q, 1..=7, ())?;
     let sources: ExtOutputImageCaptureSourceManagerV1 = globals.bind(q, 1..=1, ())?;
     let manager: ExtImageCopyCaptureManagerV1 = globals.bind(q, 1..=1, ())?;
     let mut state = Probe {
-        scale: Some(scale),
+        outputs: outputs.iter().map(|_| Output::default()).collect(),
         ..Default::default()
     };
     queue.roundtrip(&mut state)?;
@@ -222,11 +280,22 @@ fn connect(
         return Err("cursor session unavailable".into());
     }
     let pointer = seat.get_pointer(q, ());
-    let source = sources.create_source(&output, q, ());
-    let _session = manager.create_pointer_cursor_session(&source, &pointer, q, ());
+    for (i, output) in outputs.iter().enumerate() {
+        let name = &state.outputs[i].name;
+        if state.outputs[..i].iter().any(|o| &o.name == name) {
+            return Err("duplicate cursor output".into());
+        }
+        let spec = expected
+            .iter()
+            .find(|o| o.name == *name)
+            .ok_or("cursor output mismatch")?;
+        state.outputs[i].scale = spec.scale;
+        let source = sources.create_source(output, q, ());
+        manager.create_pointer_cursor_session(&source, &pointer, q, i);
+    }
     queue.roundtrip(&mut state)?;
-    if state.invalid || !state.pointer {
-        return Err("cursor session lost".into());
+    if state.invalid || !state.pointer || state.ambiguous() {
+        return Err("cursor session lost or ambiguous".into());
     }
     Ok((state, queue))
 }
@@ -240,12 +309,22 @@ impl Tracker {
         if std::env::var_os("WAYLAND_DEBUG").is_some() {
             return Err("cursor metadata logging enabled".into());
         }
-        let (_, scale) = crate::session::probe_origin()?;
-        let (state, queue) = connect(monitor, privacy, scale)?;
+        let (state, queue) = connect(monitor, privacy, &crate::session::cursor_outputs()?)?;
         if state.last.is_none() {
             return Err("cursor metadata unavailable".into());
         }
         Ok(Self { state, queue })
+    }
+    pub fn multiple(&self) -> bool {
+        self.state.outputs.len() > 1
+    }
+    pub fn output(&self) -> Option<&str> {
+        if !self.multiple() {
+            return None;
+        }
+        self.state
+            .current
+            .map(|i| self.state.outputs[i].name.as_str())
     }
     pub fn position(&self) -> Option<Point> {
         self.state.last
@@ -263,7 +342,7 @@ impl Tracker {
                 read.read()?;
             }
             self.queue.dispatch_pending(&mut self.state)?;
-            if self.state.invalid || !self.state.pointer {
+            if self.state.invalid || !self.state.pointer || self.state.ambiguous() {
                 return Err("cursor session changed".into());
             }
         }
@@ -304,7 +383,11 @@ pub fn run(privacy: &Privacy, config: &Path, seconds: u64, mode: Mode) -> Result
         return Err("cursor probe requires an eligible session".into());
     }
     let (origin, scale) = crate::session::probe_origin()?;
-    let (mut state, mut queue) = connect(&monitor, privacy, scale)?;
+    let outputs = crate::session::cursor_outputs()?;
+    if outputs.len() != 1 || outputs[0].scale != scale {
+        return Err("output changed".into());
+    }
+    let (mut state, mut queue) = connect(&monitor, privacy, &outputs)?;
     state.verify(&mut monitor, privacy)?;
     let reference = || -> Result<Point> {
         let (x, y) = crate::position()?;
@@ -526,4 +609,35 @@ fn transformed_pixels_are_converted_once() {
         let x = (scale * 120.) as i32;
         assert_eq!(logical((x, -x), scale), (120, -120));
     }
+}
+
+#[test]
+fn output_sessions_use_local_coordinates_and_reject_ambiguous_ownership() {
+    use cursor::Event::*;
+    let mut p = Probe {
+        outputs: vec![
+            Output {
+                name: "left".into(),
+                scale: 1.5,
+                inside: false,
+            },
+            Output {
+                name: "above".into(),
+                scale: 1.,
+                inside: false,
+            },
+        ],
+        ..Default::default()
+    };
+    p.route(0, Enter);
+    p.route(0, Position { x: 150, y: 90 });
+    assert_eq!(p.last, Some((100, 60)));
+    p.route(1, Enter);
+    assert!(p.ambiguous());
+    p.route(1, Position { x: 7, y: 11 });
+    p.route(0, Leave);
+    assert!(!p.ambiguous());
+    assert_eq!(p.last, Some((7, 11)));
+    p.route(1, Leave);
+    assert_eq!(p.last, None);
 }

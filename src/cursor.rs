@@ -267,6 +267,7 @@ pub fn demo_button(command: &str) -> Option<usize> {
 }
 
 struct Click {
+    output: Option<String>,
     origin: Point,
     color: u32,
     start: Instant,
@@ -281,7 +282,7 @@ impl Click {
         let layer = match &mut self.layer {
             Some(layer) => layer,
             None => {
-                let layer = Halo::cursor_layer(style.effect_side())?;
+                let layer = Halo::cursor_layer(style.effect_side(), self.output.as_deref())?;
                 layer.center(self.origin);
                 self.layer.insert(layer)
             }
@@ -344,6 +345,7 @@ fn effect_frame(style: &Settings, color: u32, t: f32, scale: Scale) -> Image {
 pub struct Cursor {
     style: Settings,
     tracker: Option<Tracker>,
+    output: Option<String>,
     demo_until: Option<Instant>,
     demo_color: Option<u32>,
     gesture: Option<(Instant, bool)>,
@@ -366,6 +368,7 @@ impl Cursor {
     pub fn start(&mut self, monitor: &Monitor, privacy: &Privacy) {
         match Tracker::start(monitor, privacy) {
             Ok(tracker) => {
+                self.output = tracker.output().map(str::to_owned);
                 self.point = tracker.position();
                 self.tracker = Some(tracker)
             }
@@ -482,6 +485,7 @@ impl Cursor {
             self.clicks.pop_front();
         }
         self.clicks.push_back(Click {
+            output: self.output.clone(),
             origin,
             color: self.style.button_color(button, colors),
             start: now,
@@ -587,13 +591,35 @@ impl Cursor {
                 layer.dispatch(*flags)?;
             }
         }
-        if left {
-            self.observe(None, Instant::now());
-        }
         if let Some(tracker) = &self.tracker {
-            self.observe(tracker.position(), Instant::now());
+            let now = Instant::now();
+            let point = tracker.position();
+            if tracker.multiple() {
+                if self.output.as_deref() != tracker.output() {
+                    self.cross(tracker.output().map(str::to_owned), point, now);
+                } else if point.is_some() {
+                    self.observe(point, now);
+                }
+            } else {
+                if left {
+                    self.observe(None, now);
+                }
+                self.observe(point, now);
+            }
         }
         Ok(())
+    }
+    fn cross(&mut self, output: Option<String>, point: Option<Point>, now: Instant) {
+        self.ring = None;
+        self.submitted = None;
+        self.point = point;
+        self.output = output;
+        if self.held.is_empty() {
+            self.visibility = VisibilityState::default();
+            if self.output.is_some() {
+                self.visibility.moved(&self.style, now);
+            }
+        }
     }
     pub fn observe(&mut self, point: Option<Point>, now: Instant) {
         if self.point.is_some() && self.point != point && point.is_some() && self.held.is_empty() {
@@ -622,7 +648,10 @@ impl Cursor {
             {
                 let ring = match &mut self.ring {
                     Some(layer) => layer,
-                    None => self.ring.insert(Halo::cursor_layer(self.style.side())?),
+                    None => self.ring.insert(Halo::cursor_layer(
+                        self.style.side(),
+                        self.output.as_deref(),
+                    )?),
                 };
                 ring.center(target.0);
                 if ring.needs_redraw()
@@ -1013,4 +1042,32 @@ fn scaled_cursor_geometry_stays_centered_and_bounded() {
             }
         }
     }
+}
+
+#[test]
+fn crossing_keeps_drag_and_old_effect_on_its_own_output() {
+    let mut c = Cursor::new(&Settings {
+        visibility: Visibility::Click,
+        fade_duration: 0,
+        ..Default::default()
+    });
+    let now = Instant::now();
+    c.cross(Some("A".into()), Some((15, 16)), now);
+    c.input_at(
+        0,
+        evdev::InputEvent::new(1, 272, 1),
+        Colors(crate::theme::Palette::Aurora.values()),
+        now,
+    );
+    c.submitted = c.target(now);
+    c.cross(None, None, now);
+    assert_eq!(c.target(now), None);
+    c.cross(Some("B".into()), Some((0, 16)), now);
+    assert_eq!(c.submitted, None);
+    assert_eq!(c.target(now).unwrap().0, (0, 16));
+    assert_eq!(c.clicks[0].origin, (15, 16));
+    assert_eq!(c.clicks[0].output.as_deref(), Some("A"));
+    c.disable();
+    assert_eq!(c.next(now), None);
+    assert!(c.held.is_empty() && c.clicks.is_empty());
 }

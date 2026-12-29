@@ -317,6 +317,13 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
     let mut failed = false;
     let mut denied: bool = false;
     loop {
+        if monitor
+            .as_mut()
+            .is_some_and(|m| std::mem::take(&mut m.monitor_focus))
+        {
+            panel.clear();
+            history.clear();
+        }
         let (kb, mouse) = controls.enabled(&cfg);
         if reset {
             cursor = Cursor::new(&cfg.cursor);
