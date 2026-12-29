@@ -56,6 +56,9 @@ Copy [config/default.toml](config/default.toml) to `$XDG_CONFIG_HOME/hud-visuali
 | keyboard.enabled, mouse.enabled | Independent booleans |
 | cursor.enabled | Defaults to false. The minimal profile disables the halo unless overridden. |
 | cursor.ripples | Defaults to true. Enables button colors and expanding rings when tracking is active. |
+| cursor.visibility | always (default), movement or click. Movement starts on the first changed position or a press. Click ignores motion until pressed. Both follow drags until the last button is released. |
+| cursor.idle_timeout | Movement delay after motion or final release, 1–60000 ms (default 1000). Duplicate positions have no effect. |
+| cursor.fade_duration | Full fade time in either direction, 0–5000 ms (default 200). Zero switches immediately. Effects finish independently. |
 | cursor.shape | circle (default), squircle or rhombus |
 | cursor.size | Even diameter or width in logical pixels, 24–240. Defaults to 120. |
 | cursor.thickness | 1–12 logical pixels, at most a quarter of the size. Defaults to 4. |
@@ -86,7 +89,7 @@ info = "primary"
 
 With `hudv daemon --activity` running, use `hudv toggle cursor` in another terminal and check `hudv status`. To enable tracking at startup, set `enabled = true` under `[cursor]`. Tracking requires one seat, one unrotated scale-1 output and access to Wayland cursor-session metadata. If tracking is unavailable, the keyboard and mouse HUD can still run.
 
-Click effects use mouse button events even when the mouse panel is hidden. Set `ripples = false` for the ring alone. The ring stays tinted while a button is held, including during a drag. The most recently pressed button still held determines the color. Each click effect stays at the latest known cursor position when the daemon processes the press. Rapid movement can offset it from the actual click. Up to four effects overlap.
+Click effects use mouse button events even when the mouse panel is hidden. Set `ripples = false` for the ring alone. Movement and click modes still read buttons for visibility. The ring stays tinted while a button is held, including during a drag. The most recently pressed button still held determines the color. Each click effect stays at the latest known cursor position when the daemon processes the press. Rapid movement can offset it from the actual click. Up to four effects overlap.
 
 With the preview daemon (`hudv daemon`), use `hudv preview cursor right` to simulate a click at a fixed point without reading devices. Choose `left` (default), `right`, `middle`, `back` or `forward`.
 

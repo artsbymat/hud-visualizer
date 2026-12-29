@@ -98,6 +98,9 @@ fn control_lifecycle() {
     for bad in [
         defaults.replace("history_rows = 3", "history_rows = 0"),
         defaults.replace("ripples = true", "ripples = 3"),
+        defaults.replace("idle_timeout = 1000", "idle_timeout = 0"),
+        defaults.replace("fade_duration = 200", "fade_duration = 5001"),
+        defaults.replace("always", "sometimes"),
         defaults.replace("size = 120", "size = 121"),
         defaults.replace("thickness = 4", "thickness = 0"),
         defaults.replace("opacity = 1.0", "opacity = nan"),

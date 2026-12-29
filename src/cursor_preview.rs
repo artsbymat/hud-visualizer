@@ -5,7 +5,7 @@ pub(crate) fn premultiply(color: u32, alpha: u32) -> [u8; 4] {
     (alpha << 24 | channel(16) << 16 | channel(8) << 8 | channel(0)).to_ne_bytes()
 }
 
-pub(crate) fn raster(style: &Settings, color: u32, active: bool) -> Vec<u8> {
+pub(crate) fn raster(style: &Settings, color: u32, active: bool, alpha: u8) -> Vec<u8> {
     let side = style.side();
     let mut bytes = Vec::with_capacity((side * side * 4) as usize);
     for y in 0..side {
@@ -32,7 +32,7 @@ pub(crate) fn raster(style: &Settings, color: u32, active: bool) -> Vec<u8> {
                 0.02
             };
             let alpha = ((1. - (1. - fill) * (1. - stroke) * (1. - inner) * (1. - ambient))
-                * 255.
+                * f32::from(alpha)
                 * style.opacity)
                 .round() as u32;
             bytes.extend(premultiply(color, alpha));
@@ -71,7 +71,7 @@ impl Preview {
             Some(surface) => surface,
             None => self.surface.insert(Halo::cursor(
                 self.style.side(),
-                &raster(&self.style, self.style.idle, false),
+                &raster(&self.style, self.style.idle, false, 255),
             )?),
         };
         surface.move_cursor(point, received)?;
@@ -84,7 +84,7 @@ impl Preview {
 fn halo_is_centered_and_premultiplied() {
     let style = Settings::default();
     let side = style.side();
-    let bytes = raster(&style, style.idle, false);
+    let bytes = raster(&style, style.idle, false, 255);
     let pixel =
         |x: i32, y: i32| u32::from_ne_bytes(bytes.as_chunks::<4>().0[(y * side + x) as usize]);
     let center = side / 2;

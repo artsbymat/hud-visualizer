@@ -1,3 +1,4 @@
+mod visibility;
 use crate::{
     activity::{self, Face},
     cursor_preview::raster,
@@ -13,6 +14,7 @@ use std::{
     collections::VecDeque,
     time::{Duration, Instant},
 };
+use visibility::{Visibility, VisibilityState};
 
 const LIFE: Duration = Duration::from_millis(350);
 const TINT: Duration = Duration::from_millis(150);
@@ -51,6 +53,9 @@ enum Effect {
 pub struct Settings {
     pub enabled: bool,
     pub ripples: bool,
+    visibility: Visibility,
+    idle_timeout: u64,
+    fade_duration: u64,
     pub shape: Shape,
     pub size: i32,
     pub thickness: i32,
@@ -66,6 +71,9 @@ impl Default for Settings {
         Self {
             enabled: false,
             ripples: true,
+            visibility: Visibility::Always,
+            idle_timeout: 1000,
+            fade_duration: 200,
             shape: Shape::Circle,
             size: 120,
             thickness: 4,
@@ -78,7 +86,16 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    pub fn needs_buttons(&self) -> bool {
+        self.ripples || self.visibility != Visibility::Always
+    }
     pub fn validate(&mut self, colors: Colors) -> Result<()> {
+        if !(1..=60000).contains(&self.idle_timeout) {
+            return Err("cursor.idle_timeout must be 1..60000 ms".into());
+        }
+        if self.fade_duration > 5000 {
+            return Err("cursor.fade_duration must be 0..5000 ms".into());
+        }
         if !(24..=240).contains(&self.size)
             || self.size % 2 != 0
             || !(1..=12.min(self.size / 4)).contains(&self.thickness)
@@ -198,7 +215,9 @@ pub struct Cursor {
     demo_until: Option<Instant>,
     demo_color: Option<u32>,
     ring: Option<Halo>,
-    submitted: Option<(Point, Option<u32>)>,
+    submitted: Option<(Point, Option<u32>, u8)>,
+    visibility: VisibilityState,
+    point: Option<Point>,
     held: Vec<(usize, usize, u32)>,
     clicks: VecDeque<Click>,
     unavailable: bool,
@@ -213,7 +232,10 @@ impl Cursor {
     }
     pub fn start(&mut self, monitor: &Monitor, privacy: &Privacy) {
         match Tracker::start(monitor, privacy) {
-            Ok(tracker) => self.tracker = Some(tracker),
+            Ok(tracker) => {
+                self.point = tracker.position();
+                self.tracker = Some(tracker)
+            }
             Err(_) => self.disable(),
         }
     }
@@ -242,7 +264,7 @@ impl Cursor {
         if self.demo_until.is_some() {
             Some((240, 240))
         } else {
-            self.tracker.as_ref().and_then(Tracker::position)
+            self.point
         }
     }
     pub fn demo(&mut self, button: usize, colors: Colors, now: Instant) {
@@ -251,6 +273,9 @@ impl Cursor {
         self.click(button, colors, now);
     }
     pub fn input(&mut self, device: usize, event: evdev::InputEvent, colors: Colors) {
+        self.input_at(device, event, colors, Instant::now());
+    }
+    fn input_at(&mut self, device: usize, event: evdev::InputEvent, colors: Colors, now: Instant) {
         let Some((button, pressed)) = activity::button_change(event) else {
             return;
         };
@@ -261,11 +286,15 @@ impl Cursor {
         if let Some(index) = slot {
             if !pressed {
                 self.held.remove(index);
+                if self.held.is_empty() {
+                    self.visibility.button(&self.style, now, false);
+                }
             }
         } else if pressed && self.position().is_some() {
             self.held
                 .push((device, button, colors.color(Face::Mouse(button))));
-            self.click(button, colors, Instant::now());
+            self.visibility.button(&self.style, now, true);
+            self.click(button, colors, now);
         }
     }
     fn click(&mut self, button: usize, colors: Colors, now: Instant) {
@@ -275,7 +304,7 @@ impl Cursor {
         self.push(origin, button, colors, now);
     }
     fn push(&mut self, origin: Point, button: usize, colors: Colors, now: Instant) {
-        if self.style.effect == Effect::None {
+        if !self.style.ripples || self.style.effect == Effect::None {
             return;
         }
         if self.clicks.len() == LIMIT {
@@ -292,15 +321,27 @@ impl Cursor {
         if let Some(end) = self.demo_until {
             self.demo_color.filter(|_| now < end - LIFE + TINT)
         } else {
-            self.held.last().map(|entry| entry.2)
+            self.held
+                .last()
+                .filter(|_| self.style.ripples)
+                .map(|entry| entry.2)
         }
     }
-    fn target(&self, now: Instant) -> Option<(Point, Option<u32>)> {
-        let tint = self.tint(now);
-        self.position().map(|point| (point, tint))
+    fn target(&self, now: Instant) -> Option<(Point, Option<u32>, u8)> {
+        let alpha = if self.demo_until.is_some() {
+            255
+        } else {
+            self.visibility.alpha(&self.style, now)
+        };
+        self.position()
+            .filter(|_| alpha > 0 && self.style.opacity > 0.)
+            .map(|point| (point, self.tint(now), alpha))
     }
     pub fn next(&self, now: Instant) -> Option<Instant> {
-        if self.target(now) != self.submitted && !self.ring.as_ref().is_some_and(Halo::pending) {
+        let target = self.target(now);
+        if target != self.submitted
+            && (target.is_none() || !self.ring.as_ref().is_some_and(Halo::pending))
+        {
             return Some(now);
         }
         if self
@@ -314,6 +355,10 @@ impl Cursor {
             .front()
             .map(|c| c.start + LIFE)
             .into_iter()
+            .chain(
+                self.visibility
+                    .next(now, self.ring.as_ref().is_some_and(Halo::pending)),
+            )
             .chain(self.demo_until)
             .chain(
                 self.demo_until
@@ -336,8 +381,9 @@ impl Cursor {
     }
     pub fn dispatch(&mut self, events: &[PollFlags]) -> Result<()> {
         let mut flags = events.iter();
+        let mut left = false;
         if let Some(tracker) = &mut self.tracker {
-            tracker.dispatch(*flags.next().ok_or("missing tracker")?)?;
+            left = tracker.dispatch(*flags.next().ok_or("missing tracker")?)?;
         }
         for (layer, flags) in self
             .ring
@@ -349,13 +395,26 @@ impl Cursor {
                 layer.dispatch(*flags)?;
             }
         }
-        if self.position().is_none() {
+        if left {
+            self.observe(None, Instant::now());
+        }
+        if let Some(tracker) = &self.tracker {
+            self.observe(tracker.position(), Instant::now());
+        }
+        Ok(())
+    }
+    fn observe(&mut self, point: Option<Point>, now: Instant) {
+        if self.point.is_some() && self.point != point && point.is_some() && self.held.is_empty() {
+            self.visibility.moved(&self.style, now);
+        }
+        self.point = point;
+        if point.is_none() {
+            self.visibility = VisibilityState::default();
             self.ring = None;
             self.submitted = None;
             self.clicks.clear();
             self.held.clear();
         }
-        Ok(())
     }
     pub fn draw(&mut self, now: Instant) -> Result<()> {
         if self.demo_until.is_some_and(|end| now >= end) {
@@ -363,31 +422,38 @@ impl Cursor {
             return Ok(());
         }
         self.clicks.retain(|c| now < c.start + LIFE);
-        let Some(target) = self.target(now) else {
-            return Ok(());
-        };
-        if self.submitted != Some(target) && !self.ring.as_ref().is_some_and(Halo::pending) {
-            let ring = match &mut self.ring {
-                Some(layer) => layer,
-                None => self.ring.insert(Halo::cursor_layer(self.style.side())?),
-            };
-            ring.center(target.0);
-            if self.submitted.is_none_or(|last| last.1 != target.1) {
-                let bytes = raster(
-                    &self.style,
-                    target.1.unwrap_or(self.style.idle),
-                    target.1.is_some(),
-                );
-                ring.replace(Image {
-                    width: self.style.side(),
-                    height: self.style.side(),
-                    bytes,
-                    scale: Default::default(),
-                })?;
-            } else {
-                ring.commit_position()?;
+        self.visibility.advance(&self.style, now);
+        if let Some(target) = self.target(now) {
+            if self.submitted != Some(target) && !self.ring.as_ref().is_some_and(Halo::pending) {
+                let ring = match &mut self.ring {
+                    Some(layer) => layer,
+                    None => self.ring.insert(Halo::cursor_layer(self.style.side())?),
+                };
+                ring.center(target.0);
+                if self
+                    .submitted
+                    .is_none_or(|last| last.1 != target.1 || last.2 != target.2)
+                {
+                    let bytes = raster(
+                        &self.style,
+                        target.1.unwrap_or(self.style.idle),
+                        target.1.is_some(),
+                        target.2,
+                    );
+                    ring.replace(Image {
+                        width: self.style.side(),
+                        height: self.style.side(),
+                        bytes,
+                        scale: Default::default(),
+                    })?;
+                } else {
+                    ring.commit_position()?;
+                }
+                self.submitted = Some(target);
             }
-            self.submitted = Some(target);
+        } else {
+            self.ring = None;
+            self.submitted = None;
         }
         for click in &mut self.clicks {
             click.render(now, &self.style)?;
@@ -438,7 +504,7 @@ mod tests {
                 style.validate(colors).unwrap();
                 assert_eq!(style.idle, 0xff3300);
                 let side = style.side() as usize;
-                let ring = raster(&style, style.idle, false);
+                let ring = raster(&style, style.idle, false, 255);
                 let alpha =
                     |x| u32::from_ne_bytes(ring.as_chunks::<4>().0[side / 2 * side + x]) >> 24;
                 assert_eq!(alpha(side / 2 + 41usize), 0);
@@ -526,8 +592,11 @@ mod tests {
         assert_eq!(cursor.clicks.len(), LIMIT);
         assert_eq!(cursor.clicks.front().unwrap().origin, (5, -5));
         assert_eq!(cursor.clicks.back().unwrap().origin, (8, -8));
-        assert_eq!(cursor.target(now), Some(((240, 240), Some(colors.0[1]))));
-        assert_eq!(cursor.target(now + TINT), Some(((240, 240), None)));
+        assert_eq!(
+            cursor.target(now),
+            Some(((240, 240), Some(colors.0[1]), 255))
+        );
+        assert_eq!(cursor.target(now + TINT), Some(((240, 240), None, 255)));
         cursor.draw(now + LIFE).unwrap();
         assert_eq!(cursor.status(), "off");
         assert_eq!(cursor.next(now + LIFE), None);
@@ -553,6 +622,119 @@ mod tests {
             .bytes
             .iter()
             .all(|b| *b == 0));
-        assert_ne!(raster(&style, color, true), raster(&style, color, false));
+        assert_ne!(
+            raster(&style, color, true, 255),
+            raster(&style, color, false, 255)
+        );
+    }
+}
+
+#[cfg(test)]
+mod visibility_tests {
+    use super::*;
+    use crate::theme::Palette;
+    fn press(c: &mut Cursor, t: Instant, device: usize, key: u16, value: i32) {
+        c.input_at(
+            device,
+            evdev::InputEvent::new(1, key, value),
+            Colors(Palette::Aurora.values()),
+            t,
+        );
+    }
+    fn setup(mode: Visibility, fade: u64, t: Instant) -> Cursor {
+        let mut c = Cursor::new(&Settings {
+            visibility: mode,
+            fade_duration: fade,
+            ripples: false,
+            ..Default::default()
+        });
+        c.observe(Some((1, 1)), t);
+        c
+    }
+    #[test]
+    fn legacy_and_disabled_settle_without_wakes() {
+        let t = Instant::now();
+        let style: Settings = toml::from_str("enabled=true").unwrap();
+        assert!(style.visibility == Visibility::Always);
+        let mut c = Cursor::new(&style);
+        assert_eq!(c.next(t), None);
+        c.observe(Some((4, 5)), t);
+        assert_eq!(c.target(t), Some(((4, 5), None, 255)));
+        c.submitted = c.target(t);
+        assert_eq!(c.next(t), None);
+        assert_eq!(Cursor::default().next(t), None);
+    }
+    #[test]
+    fn duplicate_motion_does_not_postpone_fade_and_reversal_is_continuous() {
+        let start = Instant::now();
+        let t = |ms| start + Duration::from_millis(ms);
+        let mut c = setup(Visibility::Movement, 200, start);
+        assert_eq!(c.next(start), None);
+        c.observe(Some((2, 1)), start);
+        assert_eq!(c.target(t(100)).unwrap().2, 128);
+        c.submitted = c.target(t(200));
+        c.observe(Some((2, 1)), t(900));
+        assert_eq!(c.next(t(900)), Some(t(1000)));
+        c.visibility.advance(&c.style, t(1000));
+        assert_eq!(c.target(t(1100)).unwrap().2, 128);
+        c.observe(Some((88, 9)), t(1100));
+        assert_eq!(c.target(t(1100)), Some(((88, 9), None, 128)));
+        assert_eq!(c.target(t(1200)).unwrap().2, 255);
+        c.draw(t(2300)).unwrap();
+        assert_eq!(c.next(t(2300)), None);
+    }
+    #[test]
+    fn hidden_press_drag_and_release_restart_idle() {
+        let t = Instant::now();
+        let later = t + Duration::from_secs(3);
+        let mut c = setup(Visibility::Movement, 0, t);
+        press(&mut c, t, 0, 272, 1);
+        c.observe(Some((8, 9)), later);
+        assert_eq!(c.target(later), Some(((8, 9), None, 255)));
+        c.submitted = c.target(later);
+        assert_eq!(c.next(later), None);
+        press(&mut c, later, 0, 272, 0);
+        let end = later + Duration::from_secs(1);
+        assert_eq!(c.next(later), Some(end));
+        c.draw(end).unwrap();
+        assert_eq!(c.next(end), None);
+    }
+    #[test]
+    fn click_tracks_each_device_even_without_effects() {
+        let t = Instant::now();
+        let mut c = setup(Visibility::Click, 0, t);
+        c.observe(Some((10, 11)), t);
+        assert!(c.style.needs_buttons());
+        assert_eq!(c.next(t), None);
+        for (d, k, v) in [
+            (0, 272, 1),
+            (1, 272, 1),
+            (0, 273, 1),
+            (1, 272, 0),
+            (0, 272, 0),
+        ] {
+            press(&mut c, t, d, k, v);
+            assert_eq!(c.target(t), Some(((10, 11), None, 255)));
+        }
+        assert!(c.clicks.is_empty());
+        press(&mut c, t, 0, 273, 0);
+        assert_eq!(c.next(t), None);
+    }
+    #[test]
+    fn interrupted_click_and_leave_clear_all_transients() {
+        let start = Instant::now();
+        let t = |ms| start + Duration::from_millis(ms);
+        let mut c = setup(Visibility::Click, 200, start);
+        c.style.ripples = true;
+        press(&mut c, start, 0, 272, 1);
+        press(&mut c, t(100), 0, 272, 0);
+        assert_eq!(c.target(t(100)).unwrap().2, 128);
+        let before = c.target(t(150)).unwrap().2;
+        press(&mut c, t(150), 0, 272, 1);
+        assert_eq!(c.target(t(150)).unwrap().2, before);
+        assert_eq!(c.clicks.len(), 2);
+        c.observe(None, t(160));
+        assert!(c.held.is_empty() && c.clicks.is_empty());
+        assert_eq!(c.next(t(160)), None);
     }
 }

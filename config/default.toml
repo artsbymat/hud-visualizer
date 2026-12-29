@@ -19,6 +19,9 @@ enabled = true
 [cursor]
 enabled = false
 ripples = true
+visibility = "always"
+idle_timeout = 1000
+fade_duration = 200
 shape = "circle"
 size = 120
 thickness = 4

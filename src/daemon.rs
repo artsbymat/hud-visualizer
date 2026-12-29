@@ -334,7 +334,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                     cursor.start(m, &cfg.privacy);
                 }
             }
-            let clicks = cursor.tracking() && cfg.cursor.ripples;
+            let clicks = cursor.tracking() && cfg.cursor.needs_buttons();
             if access == Access::Allowed && (kb || mouse || clicks) {
                 match activity::devices(kb, mouse, clicks) {
                     Ok(found) => devices = found,
@@ -577,7 +577,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                                 }
                                 verified = true;
                             }
-                            if cursor.tracking() && cfg.cursor.ripples {
+                            if cursor.tracking() && cfg.cursor.needs_buttons() {
                                 cursor.input(index, event, cfg.colors);
                             }
                             if let Some(frame) = activity.feed(index, event, kb, mouse) {

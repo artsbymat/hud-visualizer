@@ -244,7 +244,8 @@ impl Tracker {
     pub fn poll(&self) -> PollFd<'_> {
         PollFd::new(&self.queue, PollFlags::IN)
     }
-    pub fn dispatch(&mut self, flags: PollFlags) -> Result<()> {
+    pub fn dispatch(&mut self, flags: PollFlags) -> Result<bool> {
+        let leaves = self.state.leaves;
         if flags.intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL) {
             return Err("cursor session disconnected".into());
         }
@@ -257,7 +258,7 @@ impl Tracker {
                 return Err("cursor session changed".into());
             }
         }
-        Ok(())
+        Ok(self.state.leaves != leaves)
     }
 }
 
