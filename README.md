@@ -171,19 +171,29 @@ Use `hudv cursor-probe 10 --compare` during motion to compare changed positions 
 
 Run `hudv benchmark 10` to warm up and `hudv benchmark 60` three times for a synthetic three-row workload. Event timing starts at the scheduled chord or repeat tick. A coalesced batch uses the earliest included event. Commit timing ends after local submission and a flush attempt. Presentation timing uses compositor feedback on CLOCK_MONOTONIC. A presented buffer can contain transparent or unchanged pixels. These numbers exclude device input and daemon policy checks.
 
-## Local Arch package
+## Arch Linux x86_64
 
-The [PKGBUILD](packaging/PKGBUILD) checks a local snapshot of the tested source. Build from the repository root with Arch build tools installed.
+Download the package, source archive and SHA256SUMS from the same release.
+Verify both files before installing.
 
 ```sh
-mkdir -p target/arch
-git archive --format=tar --prefix=hud-visualizer-0.0.0/ 3cee21ebfe678deca59c5e37ee017c3b7e5b19d9 Cargo.toml Cargo.lock config/default.toml src tests packaging/hud-visualizer.desktop packaging/hud-visualizer-preview.desktop packaging/hud-visualizer.svg > target/arch/hud-visualizer-0.0.0.tar
-cp packaging/PKGBUILD target/arch/
-cd target/arch
+sha256sum -c SHA256SUMS
+sudo pacman -U ./hud-visualizer-0.1.0-1-x86_64.pkg.tar.zst
+```
+
+To rebuild from a Git checkout, run the following from the repository root
+with Python 3, Cargo and Arch build tools installed.
+
+```sh
+python3 packaging/source.py
+cp packaging/PKGBUILD target/arch/out/
+cd target/arch/out
 makepkg
 ```
 
-This snapshot is for local testing. Public distribution needs dependency notices, a published source archive, maintainer details and a clean chroot check.
+The source archive includes dependency notices generated from Cargo.lock.
+When preparing a new release, update the source checksum in packaging/PKGBUILD
+after regenerating the archive and test the package in a clean Arch chroot.
 
 ## License
 

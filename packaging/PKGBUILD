@@ -1,14 +1,17 @@
+# Maintainer: Rahmat Ardiansyah <artsbymat@gmail.com>
 pkgname=hud-visualizer
-pkgver=0.0.0
-pkgrel=4
+pkgver=0.1.0
+pkgrel=1
+url="https://github.com/artsbymat/hud-visualizer"
+license=(MIT)
 pkgdesc='Keyboard, mouse and cursor overlay for Hyprland'
 arch=('x86_64')
-depends=('dbus' 'glibc' 'gcc-libs' 'libxkbcommon' 'xkeyboard-config' 'ttf-dejavu')
+depends=('dbus' 'glibc' 'libgcc' 'libxkbcommon' 'xkeyboard-config' 'ttf-dejavu')
 makedepends=('cargo' 'pkgconf')
 checkdepends=('desktop-file-utils')
 optdepends=('xdg-utils: open configuration from the tray')
-source=("$pkgname-$pkgver.tar")
-sha256sums=('587be8e1ce0c58c11c1eb07ace52f4dca92630795d92ce8e9ff6f36327ac7501')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('0266a5a7ce36d91592ad206c38466398743b1c97382e6b03cd846a5cc4f887ca')
 
 build() {
     cd "$pkgname-$pkgver"
@@ -24,6 +27,7 @@ check() {
 package() {
     cd "$pkgname-$pkgver"
     install -Dm755 target/release/hudv "$pkgdir/usr/bin/hudv"
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE THIRD-PARTY-NOTICES.txt
     install -Dm644 config/default.toml "$pkgdir/usr/share/$pkgname/default.toml"
     install -Dm644 packaging/hud-visualizer.desktop "$pkgdir/usr/share/applications/hud-visualizer.desktop"
     install -Dm644 packaging/hud-visualizer-preview.desktop "$pkgdir/usr/share/applications/hud-visualizer-preview.desktop"
