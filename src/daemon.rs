@@ -43,9 +43,13 @@ struct Keyboard {
     mode: activity::Mode,
     #[serde(default)]
     labels: crate::layout::Labels,
+    #[serde(default = "keyboard_enabled")]
     enabled: bool,
     #[serde(default = "default_rows")]
     history_rows: usize,
+}
+fn keyboard_enabled() -> bool {
+    true
 }
 fn default_rows() -> usize {
     3
@@ -627,4 +631,27 @@ Activity requires an active Hyprland session. Pause before sensitive input."
         _ if command.len() <= 60 => client(&path, &command),
         _ => Err("invalid command".into()),
     }
+}
+
+#[test]
+fn history_mode_accepts_omitted_keyboard_defaults() {
+    let config = r#"
+        version = 1
+        profile = "tutorial"
+        [keyboard]
+        mode = "history"
+        [privacy]
+        allow_plain_keys = true
+        [mouse]
+        enabled = true
+        [animation]
+        display_duration = 1500
+    "#;
+    let settings: Settings = toml::from_str(config).unwrap();
+    assert!(settings.keyboard.enabled);
+    assert_eq!(settings.keyboard.history_rows, 3);
+    assert!(settings.privacy.allow_plain_keys);
+    let disabled: Settings =
+        toml::from_str(&config.replace("[keyboard]", "[keyboard]\nenabled = false")).unwrap();
+    assert!(!disabled.keyboard.enabled);
 }
