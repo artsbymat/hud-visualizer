@@ -23,6 +23,7 @@ impl Transition {
 }
 pub struct Motion {
     pub frame: Frame,
+    pub cached: Option<crate::render::Image>,
     keys: Vec<(Face, Transition)>,
     opacity: Transition,
     expires: Option<Instant>,
@@ -65,6 +66,7 @@ impl Motion {
         let expires = frame.deadline(now, display_ms);
         Self {
             frame,
+            cached: None,
             keys,
             opacity,
             expires,
@@ -94,6 +96,7 @@ impl Motion {
             self.next = None;
             return false;
         }
+        self.cached = None;
         let moving = self.opacity.moving(now)
             || self.keys.iter().any(|(_, t)| t.moving(now))
             || self.expires.is_some_and(|end| now >= end);

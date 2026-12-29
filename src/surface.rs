@@ -1,18 +1,84 @@
 use super::{Point, Result};
 use std::{fs::File, io::Write, os::fd::AsFd};
+use std::{
+    os::unix::fs::FileExt,
+    sync::atomic::{AtomicBool, Ordering},
+};
+use wayland_client::Proxy;
 use wayland_client::{
     delegate_noop,
     globals::{registry_queue_init, GlobalListContents},
-    protocol::{wl_buffer, wl_compositor, wl_region, wl_registry, wl_shm, wl_shm_pool, wl_surface},
+    protocol::{
+        wl_buffer, wl_callback, wl_compositor, wl_region, wl_registry, wl_shm, wl_shm_pool,
+        wl_surface,
+    },
     Connection, Dispatch, EventQueue, QueueHandle,
+};
+use wayland_protocols::wp::presentation_time::client::{
+    wp_presentation as presentation, wp_presentation_feedback as feedback,
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1 as shell, zwlr_layer_surface_v1 as layer,
 };
 #[derive(Default)]
 struct State {
+    feedback: crate::benchmark::Feedback,
+    pending: bool,
     ready: bool,
     closed: bool,
+}
+impl Dispatch<wl_callback::WlCallback, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_callback::WlCallback,
+        _: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.pending = false;
+    }
+}
+impl Dispatch<presentation::WpPresentation, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &presentation::WpPresentation,
+        event: presentation::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let presentation::Event::ClockId { clk_id } = event {
+            state.feedback.monotonic = clk_id == rustix::time::ClockId::Monotonic as u32;
+        }
+    }
+}
+impl Dispatch<feedback::WpPresentationFeedback, u64> for State {
+    fn event(
+        state: &mut Self,
+        _: &feedback::WpPresentationFeedback,
+        event: feedback::Event,
+        sent: &u64,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            feedback::Event::Presented {
+                tv_sec_hi,
+                tv_sec_lo,
+                tv_nsec,
+                ..
+            } => {
+                let seconds = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
+                let shown = seconds
+                    .saturating_mul(1_000_000_000)
+                    .saturating_add(u64::from(tv_nsec));
+                state.feedback.record(*sent, shown)
+            }
+            feedback::Event::Discarded => state.feedback.discarded += 1,
+            _ => (),
+        }
+    }
 }
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     fn event(
@@ -30,7 +96,25 @@ delegate_noop!(State:ignore wl_surface::WlSurface);
 delegate_noop!(State:ignore wl_region::WlRegion);
 delegate_noop!(State:ignore wl_shm::WlShm);
 delegate_noop!(State:ignore wl_shm_pool::WlShmPool);
-delegate_noop!(State:ignore wl_buffer::WlBuffer);
+impl Dispatch<wl_buffer::WlBuffer, AtomicBool> for State {
+    fn event(
+        _: &mut Self,
+        _: &wl_buffer::WlBuffer,
+        event: wl_buffer::Event,
+        released: &AtomicBool,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_buffer::Event::Release = event {
+            released.store(true, Ordering::Release)
+        }
+    }
+}
+struct Buffer {
+    object: wl_buffer::WlBuffer,
+    file: File,
+    size: (i32, i32),
+}
 delegate_noop!(State:ignore shell::ZwlrLayerShellV1);
 impl Dispatch<layer::ZwlrLayerSurfaceV1, ()> for State {
     fn event(
@@ -52,11 +136,15 @@ impl Dispatch<layer::ZwlrLayerSurfaceV1, ()> for State {
     }
 }
 pub struct Halo {
+    paced: bool,
+    presentation: Option<presentation::WpPresentation>,
     queue: EventQueue<State>,
     state: State,
     surface: wl_surface::WlSurface,
     layer: layer::ZwlrLayerSurfaceV1,
-    buffer: wl_buffer::WlBuffer,
+    buffer: Buffer,
+    spare: Vec<Buffer>,
+    allocations: usize,
     shm: wl_shm::WlShm,
 }
 const SIZE: i32 = 120;
@@ -83,16 +171,21 @@ impl Halo {
                 height: SIZE,
                 bytes,
             },
+            None,
             false,
         )
     }
-    pub fn hud(image: crate::render::Image) -> Result<Self> {
-        let mut panel = Self::map(image, true)?;
-        panel.layer.set_margin(0, 32, 32, 0);
+    pub fn hud(image: crate::render::Image, hud: crate::position::Hud) -> Result<Self> {
+        let mut panel = Self::map(image, Some(hud), false)?;
+
         panel.commit()?;
         Ok(panel)
     }
-    fn map(image: crate::render::Image, hud: bool) -> Result<Self> {
+    fn map(
+        image: crate::render::Image,
+        hud: Option<crate::position::Hud>,
+        measure: bool,
+    ) -> Result<Self> {
         let crate::render::Image {
             width,
             height,
@@ -101,6 +194,11 @@ impl Halo {
         let c = Connection::connect_to_env()?;
         let (globals, mut queue) = registry_queue_init::<State>(&c)?;
         let q = &queue.handle();
+        let presentation = if measure {
+            Some(globals.bind(q, 1..=1, ())?)
+        } else {
+            None
+        };
         let comp: wl_compositor::WlCompositor = globals.bind(q, 1..=4, ())?;
         let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ())?;
         let layers: shell::ZwlrLayerShellV1 = globals.bind(q, 1..=4, ())?;
@@ -109,7 +207,12 @@ impl Halo {
             &surface,
             None,
             shell::Layer::Overlay,
-            if hud { "hudv-activity" } else { "hudv-phase0" }.into(),
+            if hud.is_some() {
+                "hudv-activity"
+            } else {
+                "hudv-phase0"
+            }
+            .into(),
             q,
             (),
         );
@@ -117,11 +220,25 @@ impl Halo {
         surface.set_input_region(Some(&region));
         region.destroy();
         layer.set_keyboard_interactivity(layer::KeyboardInteractivity::None);
-        layer.set_anchor(if hud {
-            layer::Anchor::Bottom | layer::Anchor::Right
+        if let Some(hud) = hud {
+            let anchor = hud.position.anchor();
+            layer.set_anchor(anchor);
+            let margin = |side, size: u16| {
+                if anchor.contains(side) {
+                    i32::from(size)
+                } else {
+                    0
+                }
+            };
+            layer.set_margin(
+                margin(layer::Anchor::Top, hud.margin_y),
+                margin(layer::Anchor::Right, hud.margin_x),
+                margin(layer::Anchor::Bottom, hud.margin_y),
+                margin(layer::Anchor::Left, hud.margin_x),
+            );
         } else {
-            layer::Anchor::Top | layer::Anchor::Left
-        });
+            layer.set_anchor(layer::Anchor::Top | layer::Anchor::Left)
+        }
         layer.set_exclusive_zone(-1);
         layer.set_size(width as u32, height as u32);
         surface.commit();
@@ -134,11 +251,15 @@ impl Halo {
         }
         let buffer = Self::buffer(&shm, q, width, height, &bytes)?;
         Ok(Self {
+            paced: hud.is_some(),
+            presentation,
             queue,
             state,
             surface,
             layer,
             buffer,
+            spare: Vec::new(),
+            allocations: 1,
             shm,
         })
     }
@@ -148,37 +269,109 @@ impl Halo {
         width: i32,
         height: i32,
         bytes: &[u8],
-    ) -> Result<wl_buffer::WlBuffer> {
+    ) -> Result<Buffer> {
         let mut file = File::from(rustix::fs::memfd_create(
             "halo",
             rustix::fs::MemfdFlags::CLOEXEC,
         )?);
         file.write_all(bytes)?;
         let pool = shm.create_pool(file.as_fd(), bytes.len() as i32, q, ());
-        let buffer =
-            pool.create_buffer(0, width, height, 4 * width, wl_shm::Format::Argb8888, q, ());
+        let buffer = pool.create_buffer(
+            0,
+            width,
+            height,
+            4 * width,
+            wl_shm::Format::Argb8888,
+            q,
+            AtomicBool::new(false),
+        );
         pool.destroy();
-        Ok(buffer)
+        Ok(Buffer {
+            object: buffer,
+            file,
+            size: (width, height),
+        })
+    }
+    pub fn measured(image: &crate::render::Image, hud: crate::position::Hud) -> Result<Self> {
+        Self::map(
+            crate::render::Image {
+                width: image.width,
+                height: image.height,
+                bytes: image.bytes.clone(),
+            },
+            Some(hud),
+            true,
+        )
+    }
+    pub fn measure(&mut self, image: crate::render::Image, stamp: u64) -> Result<()> {
+        self.presentation
+            .as_ref()
+            .ok_or("missing presentation clock")?
+            .feedback(&self.surface, &self.queue.handle(), stamp);
+        self.replace(image)
+    }
+    pub fn report(&mut self, submitted: usize) -> Result<()> {
+        self.queue.roundtrip(&mut self.state)?;
+        self.state.feedback.report(submitted);
+        println!("buffer_allocations={}", self.allocations);
+        Ok(())
     }
     pub fn replace(&mut self, image: crate::render::Image) -> Result<()> {
-        let next = Self::buffer(
-            &self.shm,
-            &self.queue.handle(),
-            image.width,
-            image.height,
-            &image.bytes,
-        )?;
-        self.layer.set_size(image.width as u32, image.height as u32);
-        self.buffer.destroy();
-        self.buffer = next;
+        let size = (image.width, image.height);
+        let next = if let Some(index) = self.spare.iter().position(|b| {
+            b.size == size
+                && b.object
+                    .data::<AtomicBool>()
+                    .is_some_and(|released| released.swap(false, Ordering::AcqRel))
+        }) {
+            let buffer = self.spare.swap_remove(index);
+            buffer.file.write_all_at(&image.bytes, 0)?;
+            buffer
+        } else {
+            self.allocations += 1;
+            Self::buffer(
+                &self.shm,
+                &self.queue.handle(),
+                image.width,
+                image.height,
+                &image.bytes,
+            )?
+        };
+        if self.buffer.size != size {
+            self.layer.set_size(image.width as u32, image.height as u32);
+        }
+        if self.spare.len() >= 2 {
+            self.spare.remove(0).object.destroy();
+        }
+        self.spare.push(std::mem::replace(&mut self.buffer, next));
         self.commit()
     }
     pub fn place(&mut self, (x, y): Point) -> Result<()> {
         self.layer.set_margin(margin(y, 0), 0, 0, margin(x, 0));
         self.commit()
     }
+    pub fn pending(&self) -> bool {
+        self.state.pending
+    }
+    pub fn display(&self) -> impl AsFd + '_ {
+        self.queue.as_fd()
+    }
+    pub fn read_ready(&mut self) -> Result<()> {
+        if let Some(guard) = self.queue.prepare_read() {
+            guard.read()?;
+        }
+        self.queue.dispatch_pending(&mut self.state)?;
+        if self.state.closed {
+            return Err("layer closed".into());
+        }
+        Ok(())
+    }
     fn commit(&mut self) -> Result<()> {
-        self.surface.attach(Some(&self.buffer), 0, 0);
+        if self.paced {
+            self.surface.frame(&self.queue.handle(), ());
+            self.state.pending = true;
+        }
+        self.surface.attach(Some(&self.buffer.object), 0, 0);
         self.surface.damage(0, 0, i32::MAX, i32::MAX);
         self.surface.commit();
         self.queue.roundtrip(&mut self.state)?;

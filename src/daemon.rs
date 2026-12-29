@@ -1,10 +1,12 @@
 use crate::{
     activity::{self, Activity, Face, Frame},
+    history::History,
     layout::Layout,
-    motion::Motion,
+    position::Hud,
     render,
     session::{self, Access, Monitor, Privacy},
     surface::Halo,
+    theme::{Colors, Theme},
     Result,
 };
 use rustix::{
@@ -36,6 +38,16 @@ enum Profile {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Keyboard {
+    enabled: bool,
+    #[serde(default = "default_rows")]
+    history_rows: usize,
+}
+fn default_rows() -> usize {
+    3
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Module {
     enabled: bool,
 }
@@ -49,13 +61,17 @@ struct Animation {
 struct Settings {
     version: u8,
     profile: Profile,
-    keyboard: Module,
+    keyboard: Keyboard,
     mouse: Module,
     animation: Animation,
     #[serde(default)]
     privacy: Privacy,
     #[serde(default)]
-    theme: render::Theme,
+    theme: Theme,
+    #[serde(skip)]
+    colors: Colors,
+    #[serde(default)]
+    hud: Hud,
 }
 fn config_dir() -> Result<PathBuf> {
     let base = env::var_os("XDG_CONFIG_HOME")
@@ -78,10 +94,17 @@ fn load() -> Result<Settings> {
     if text.len() > 65536 {
         return Err("configuration too large".into());
     }
-    let cfg: Settings = toml::from_str(&text).map_err(|_| "invalid configuration")?;
+    let mut cfg: Settings = toml::from_str(&text).map_err(|_| "invalid configuration")?;
     if cfg.version != 1 || !(100..=10000).contains(&cfg.animation.display_duration) {
         return Err("invalid version or duration".into());
     }
+    if !(1..=3).contains(&cfg.keyboard.history_rows)
+        || cfg.hud.margin_x > 4096
+        || cfg.hud.margin_y > 4096
+    {
+        return Err("invalid HUD geometry".into());
+    }
+    cfg.colors = cfg.theme.resolve(&config_dir()?)?;
     cfg.privacy.validate()?;
     Ok(cfg)
 }
@@ -218,10 +241,16 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         Err(e) => return Err(e.into()),
     }
     let config = config_dir()?;
-    fs::create_dir_all(&config)?;
+    let themes = config.join("themes");
+    fs::create_dir_all(&themes)?;
     let changes = inotify::init(inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC)?;
     let settings_watch =
         inotify::add_watch(&changes, &config, Watch::CLOSE_WRITE | Watch::MOVED_TO)?;
+    let theme_watch = inotify::add_watch(
+        &changes,
+        &themes,
+        Watch::CLOSE_WRITE | Watch::MOVED_TO | Watch::DELETE | Watch::MOVED_FROM,
+    )?;
     if live {
         inotify::add_watch(
             &changes,
@@ -258,7 +287,8 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         Layout::preview()
     };
     let mut panel: Option<Halo> = None;
-    let mut motion: Option<Motion> = None;
+    let mut history = History::default();
+    let mut commits = 0u64;
     let mut font = None;
     let mut reset = true;
     let mut failed = false;
@@ -267,7 +297,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         let (kb, mouse) = controls.enabled(&cfg);
         if reset {
             panel = None;
-            motion = None;
+            history.clear();
             devices.clear();
             activity.reset(0);
             denied = false;
@@ -298,17 +328,30 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         if let Some(m) = &monitor {
             fds.push(PollFd::new(&m.events, PollFlags::IN));
         }
+        let display_index = fds.len();
+        let display = panel.as_ref().map(Halo::display);
+        if let Some(fd) = &display {
+            fds.push(PollFd::new(fd, PollFlags::IN));
+        }
         let device_start = fds.len();
         fds.extend(devices.iter().map(|d| PollFd::new(d, PollFlags::IN)));
-        let timeout = motion
-            .as_ref()
-            .and_then(|m| m.next)
+        let timeout = history
+            .next()
+            .filter(|_| !panel.as_ref().is_some_and(Halo::pending))
             .into_iter()
             .chain(reload_at)
             .min()
             .map(|end: Instant| Timespec::try_from(end.saturating_duration_since(Instant::now())))
             .transpose()?;
         poll(&mut fds, timeout.as_ref())?;
+        if display.is_some() && !fds[display_index].revents().is_empty() {
+            drop(fds);
+            drop(display);
+            if let Some(surface) = panel.as_mut() {
+                surface.read_ready()?;
+            }
+            continue;
+        }
         if live && !fds[2].revents().is_empty() {
             drop(fds);
             let m = monitor.as_mut().ok_or("session monitor unavailable")?;
@@ -326,6 +369,13 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                         let name = event.file_name().ok_or("session monitor lost")?;
                         if monitor.as_ref().is_some_and(|m| m.changed(name)) {
                             reset = true
+                        }
+                    }
+                    Ok(event) if event.wd() == theme_watch => {
+                        if event.file_name().is_some_and(|n| {
+                            n.to_bytes() == format!("{}.toml", cfg.theme.name).as_bytes()
+                        }) {
+                            reload_at = Some(Instant::now() + Duration::from_millis(80));
                         }
                     }
                     Ok(event) if event.wd() == settings_watch => {
@@ -365,9 +415,21 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                 Err(_) => failed = true,
             }
         }
-        let mut show = None;
+        let ready: Vec<_> = fds.iter().map(|fd| fd.revents()).collect();
+        drop(fds);
+        drop(display);
+        let mut clear = false;
+        let mut push = |frame: Frame| {
+            clear |= frame.faces.is_empty();
+            history.push(
+                frame,
+                Instant::now(),
+                cfg.animation.display_duration,
+                cfg.keyboard.history_rows,
+            )
+        };
         let mut reply = None;
-        if !fds[0].revents().is_empty() {
+        if !ready[0].is_empty() {
             let Ok((mut stream, command)) = receive(&listener) else {
                 continue;
             };
@@ -377,7 +439,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                     reset = false;
                     format!(
                         "paused={} profile={:?} keyboard={kb} mouse={mouse} capture={} visible={} \
-                         cursor=blocked session={access:?} input_unavailable={denied} reload_error={failed} xkb={}",
+                         cursor=blocked session={access:?} input_unavailable={denied} reload_error={failed} xkb={} commits={commits}",
                         controls.paused,
                         controls.profile.unwrap_or(cfg.profile),
                         live && !devices.is_empty(),
@@ -400,13 +462,24 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                         "error: invalid configuration, previous settings retained".into()
                     }
                 },
-                "v1 preview" if !access.allows_display() => {
+                "v1 preview" | "v1 preview history" if !access.allows_display() => {
                     reset = false;
                     "error: session suppressed".into()
                 }
+                "v1 preview history" if kb => {
+                    reset = false;
+                    for row in [
+                        vec![Face::Super, Face::Shift, Face::Key(5)],
+                        vec![Face::Ctrl, Face::Key(46)],
+                        vec![Face::Ctrl, Face::Key(47)],
+                    ] {
+                        push(Frame::preview(row))
+                    }
+                    "ok".into()
+                }
                 "v1 preview" => {
                     reset = false;
-                    show = Some(Frame::preview(match (kb, mouse) {
+                    push(Frame::preview(match (kb, mouse) {
                         (true, true) => vec![Face::Ctrl, Face::Scroll("Up")],
                         (true, false) => vec![Face::Super, Face::Shift, Face::Key(5)],
                         (false, true) => vec![Face::Mouse(0)],
@@ -424,14 +497,13 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             };
             if reset {
                 panel = None;
-                motion = None;
+                history.clear();
                 devices.clear();
                 activity.reset(0);
             }
             reply = Some((stream, message));
         } else {
-            let ready: Vec<_> = fds.iter().skip(device_start).map(|f| f.revents()).collect();
-            drop(fds);
+            let ready = &ready[device_start..];
             for (index, d) in devices.iter_mut().enumerate() {
                 if reset {
                     break;
@@ -457,7 +529,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                                 verified = true;
                             }
                             if let Some(frame) = activity.feed(index, event, kb, mouse) {
-                                show = Some(frame)
+                                push(frame)
                             }
                         }
                     }
@@ -474,23 +546,12 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             }
         }
         let now = Instant::now();
-        if let Some(frame) = show {
-            if frame.faces.is_empty() {
-                panel = None;
-                motion = None
-            } else {
-                motion = Some(Motion::begin(
-                    frame,
-                    motion.as_ref(),
-                    now,
-                    cfg.animation.display_duration,
-                ))
-            }
+        if clear {
+            panel = None;
         }
-        if let Some(current) = motion.as_mut().filter(|m| m.next.is_some_and(|t| t <= now)) {
-            if !current.advance(now) {
+        if !panel.as_ref().is_some_and(Halo::pending) && history.advance(now) {
+            if history.rows.is_empty() {
                 panel = None;
-                motion = None;
             } else {
                 if let Some(m) = &mut monitor {
                     if m.drain()? || m.access(&cfg.privacy) != Access::Allowed {
@@ -505,23 +566,26 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                     if font.is_none() {
                         font = Some(render::font()?)
                     }
-                    let image = render::draw(
-                        font.as_ref().ok_or("font unavailable")?,
-                        current,
+                    let font = font.as_ref().ok_or("font unavailable")?;
+                    let image = render::compose(
+                        &mut history.rows,
+                        cfg.hud.position,
+                        font,
                         &activity.layout,
-                        cfg.theme.name,
+                        cfg.colors,
                         now,
                     );
                     if let Some(existing) = panel.as_mut() {
                         existing.replace(image)?
                     } else {
-                        panel = Some(Halo::hud(image)?);
+                        panel = Some(Halo::hud(image, cfg.hud)?);
                     }
+                    commits += 1;
                     Ok(())
                 })();
                 if let Err(e) = rendered {
                     panel = None;
-                    motion = None;
+                    history.clear();
                     if let Some((_, message)) = &mut reply {
                         *message = "error: Wayland or font unavailable".into()
                     } else {
@@ -541,9 +605,10 @@ pub fn run(args: &[String]) -> Result<()> {
     if matches!(command.as_str(), "--help" | "-h") {
         println!(
             "hudv [daemon [--activity]]
-hudv status | pause | resume | preview | reload | stop
+hudv status | pause | resume | preview [history] | reload | stop
 hudv toggle [keyboard|mouse]
 hudv profile tutorial|presentation|minimal
+hudv benchmark <seconds>
 hudv session | protocols | hotplug | idle|load|follow [seconds]
 
 --activity reads evdev until stopped. Follow reads pointer input.

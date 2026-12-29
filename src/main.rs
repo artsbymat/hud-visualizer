@@ -1,11 +1,15 @@
 mod activity;
+mod benchmark;
 mod daemon;
+mod history;
 mod input;
 mod layout;
 mod motion;
+mod position;
 mod render;
 mod session;
 mod surface;
+mod theme;
 use std::{
     env,
     io::{self, Read, Write},
@@ -39,6 +43,13 @@ fn parse_position(response: &str) -> Result<Point> {
 
 fn main() -> Result<()> {
     let arguments: Vec<_> = env::args().skip(1).collect();
+    if arguments.first().is_some_and(|s| s == "benchmark") {
+        let seconds = arguments
+            .get(1)
+            .ok_or("usage: hudv benchmark <seconds>")?
+            .parse()?;
+        return benchmark::run(seconds);
+    }
     if !matches!(
         arguments.first().map(String::as_str),
         Some("idle" | "follow" | "load" | "hotplug")

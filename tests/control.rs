@@ -83,7 +83,7 @@ fn control_lifecycle() {
     assert!(status.contains("keyboard=false mouse=true") && status.contains("reload_error=true"));
     let replacement = cfg.with_extension("new");
     fs::write(&replacement, defaults).unwrap();
-    fs::rename(replacement, &cfg).unwrap();
+    fs::rename(&replacement, &cfg).unwrap();
     for _ in 0..50 {
         if s.ok("status").contains("reload_error=false") {
             break;
@@ -92,6 +92,38 @@ fn control_lifecycle() {
     }
     assert!(s.ok("status").contains("keyboard=true mouse=true"));
     assert!(!s.request("toggle cursor").status.success());
+    for bad in [
+        defaults.replace("history_rows = 3", "history_rows = 0"),
+        defaults.replace("bottom-right", "outside"),
+        defaults.replace("aurora", "../other"),
+    ] {
+        fs::write(&cfg, bad).unwrap();
+        assert!(!s.request("reload").status.success());
+    }
+    let theme = cfg.parent().unwrap().join("themes/ocean.toml");
+    let valid = "base = \"frost\"\n[colors]\nprimary = \"#005588\"";
+    fs::write(&theme, valid).unwrap();
+    fs::write(&cfg, defaults.replace("aurora", "ocean")).unwrap();
+    s.ok("reload");
+    for (file, flag) in [
+        (
+            r#"base = "frost"
+[colors]
+primary = "primary""#,
+            "reload_error=true",
+        ),
+        (valid, "reload_error=false"),
+    ] {
+        fs::write(&replacement, file).unwrap();
+        fs::rename(&replacement, &theme).unwrap();
+        for _ in 0..50 {
+            if s.ok("status").contains(flag) {
+                break;
+            }
+            sleep(Duration::from_millis(10));
+        }
+        assert!(s.ok("status").contains(flag));
+    }
     let mut child = s.child.take().unwrap();
     child.kill().unwrap();
     child.wait().unwrap();

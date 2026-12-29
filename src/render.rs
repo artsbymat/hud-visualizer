@@ -1,6 +1,6 @@
 use crate::{activity::Face, layout::Layout, motion::Motion, Result};
+use crate::{position::Position, theme::Colors};
 use ab_glyph::{point, Font, FontVec, PxScale, ScaleFont};
-use serde::Deserialize;
 
 pub struct Image {
     pub width: i32,
@@ -19,37 +19,9 @@ pub fn font() -> Result<FontVec> {
     Err("install DejaVu Sans Bold for the activity HUD".into())
 }
 
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Theme {
-    pub name: Palette,
-}
-#[derive(Clone, Copy, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Palette {
-    #[default]
-    Aurora,
-    Monochrome,
-    Midnight,
-    Frost,
-}
-impl Palette {
+impl Colors {
     fn color(self, face: Face) -> u32 {
-        let colors = match self {
-            Self::Aurora => [
-                0x60a5fa, 0xa78bfa, 0x34d399, 0xfbbf24, 0xfb7185, 0x22d3ee, 0xe2e8f0, 0x334155,
-            ],
-            Self::Monochrome => [
-                0xeeeeee, 0xdadada, 0xcccccc, 0xbbbbbb, 0xffffff, 0xdddddd, 0xf5f5f5, 0x404040,
-            ],
-            Self::Midnight => [
-                0x679bd8, 0x9784ce, 0x55b99c, 0xd5a958, 0xdb788f, 0x52b8ce, 0xcbd5e1, 0x293548,
-            ],
-            Self::Frost => [
-                0x93c5fd, 0xc4b5fd, 0xa7f3d0, 0xfde68a, 0xfda4af, 0xa5f3fc, 0xf1f5f9, 0x64748b,
-            ],
-        };
-        colors[match face {
+        self.0[match face {
             Face::Ctrl | Face::Mouse(0) => 0,
             Face::Super | Face::Mouse(1) => 1,
             Face::Shift | Face::Mouse(2) => 2,
@@ -61,6 +33,63 @@ impl Palette {
         }]
     }
 }
+fn foreground(base: u32) -> u32 {
+    let channel = |s: u32| {
+        let c = ((base >> s) & 255) as f32 / 255.;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let l = 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0);
+    if l < 0.179 {
+        0xffffffff
+    } else if l < 0.22 {
+        0xff000000
+    } else {
+        0xff10131b
+    }
+}
+
+pub fn compose(
+    rows: &mut [Motion],
+    position: Position,
+    font: &FontVec,
+    layout: &Layout,
+    colors: Colors,
+    now: std::time::Instant,
+) -> Image {
+    let mut images = Vec::with_capacity(rows.len());
+    for row in rows {
+        if row.cached.is_none() {
+            row.cached = Some(draw(font, row, layout, colors, now));
+        }
+        if let Some(image) = row.cached.as_ref() {
+            images.push(image)
+        }
+    }
+    stack(&images, position)
+}
+fn stack(rows: &[&Image], position: Position) -> Image {
+    let width = rows.iter().map(|row| row.width).max().unwrap_or(0);
+    let height = rows.len() as i32 * 108 - 12;
+    let mut bytes = vec![0; (width * height * 4) as usize];
+    for (i, row) in rows.iter().enumerate() {
+        let y = position.row(i, rows.len()) as i32 * 108;
+        let x = position.offset(width - row.width);
+        for (line, pixels) in row.bytes.chunks_exact(row.width as usize * 4).enumerate() {
+            let start = ((y + line as i32) * width + x) as usize * 4;
+            bytes[start..start + pixels.len()].copy_from_slice(pixels);
+        }
+    }
+    Image {
+        width,
+        height,
+        bytes,
+    }
+}
+
 fn width(face: Face) -> i32 {
     match face {
         Face::Key(57) => 150,
@@ -69,10 +98,13 @@ fn width(face: Face) -> i32 {
     }
 }
 fn blend(a: u32, b: u32, t: f32) -> u32 {
-    let channel = |s: u32| {
-        (((((a >> s) & 255) as f32 * (1. - t) + ((b >> s) & 255) as f32 * t).round()) as u32) << s
+    let weight = (t * 256. + 0.5) as u32;
+    // Blend two byte lanes at once, leaving eight bits for each product.
+    let pair = |v: u32, w: u32| {
+        (((v & 0x00ff00ff) * (256 - weight) + (w & 0x00ff00ff) * weight + 0x00800080) >> 8)
+            & 0x00ff00ff
     };
-    channel(24) | channel(16) | channel(8) | channel(0)
+    pair(a, b) | (pair(a >> 8, b >> 8) << 8)
 }
 struct Canvas {
     pixels: Vec<u32>,
@@ -82,13 +114,22 @@ impl Canvas {
     fn rect(&mut self, [x, y, w, h, r]: [i32; 5], top: u32, bottom: u32) {
         for j in 0..h {
             let color = blend(top, bottom, j as f32 / h as f32);
-            for i in 0..w {
-                let dx = (2 * i + 1) - (2 * i + 1).clamp(2 * r, 2 * (w - r));
-                let dy = (2 * j + 1) - (2 * j + 1).clamp(2 * r, 2 * (h - r));
+            let start = ((y + j) * self.w + x) as usize;
+            let row = &mut self.pixels[start..start + w as usize];
+            if j >= r && j < h - r {
+                row.fill(color);
+                continue;
+            }
+            let dy = (2 * j + 1) - (2 * j + 1).clamp(2 * r, 2 * (h - r));
+            row[r as usize..(w - r) as usize].fill(color);
+            for i in 0..r {
+                let dx = 2 * i + 1 - 2 * r;
                 let coverage =
                     (r as f32 + 0.5 - ((dx * dx + dy * dy) as f32).sqrt() / 2.).clamp(0., 1.);
-                let p = &mut self.pixels[((y + j) * self.w + x + i) as usize];
-                *p = blend(*p, color, coverage);
+                for index in [i, w - 1 - i] {
+                    let p = &mut row[index as usize];
+                    *p = blend(*p, color, coverage);
+                }
             }
         }
     }
@@ -143,7 +184,7 @@ pub fn draw(
     font: &FontVec,
     motion: &Motion,
     layout: &Layout,
-    palette: Palette,
+    palette: Colors,
     now: std::time::Instant,
 ) -> Image {
     let frame = &motion.frame;
@@ -158,11 +199,7 @@ pub fn draw(
     for &face in &frame.faces {
         let width = width(face);
         let base = 0xff000000 | palette.color(face);
-        let ink = if matches!(face, Face::Key(103 | 105 | 106 | 108)) {
-            0xffffffff
-        } else {
-            0xff10131b
-        };
+        let ink = foreground(base);
         let y = 18 + motion.travel(face, now);
         let cx = x + width / 2;
         let cy = y + 27;
@@ -232,20 +269,20 @@ pub fn draw(
             0xffffffff,
         );
     }
-    let opacity = motion.alpha(now);
-    if opacity < 1. {
-        for pixel in &mut canvas.pixels {
-            *pixel = blend(0, *pixel, opacity);
+    let mut bytes = vec![0; canvas.pixels.len() * 4];
+    for (pixel, source) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(canvas.pixels) {
+        *pixel = source.to_ne_bytes();
+    }
+    let opacity = (motion.alpha(now) * 256.).round() as u16;
+    if opacity < 256 {
+        for value in &mut bytes {
+            *value = ((u16::from(*value) * opacity + 128) >> 8) as u8;
         }
     }
     Image {
         width: w,
         height: 96,
-        bytes: canvas
-            .pixels
-            .into_iter()
-            .flat_map(u32::to_ne_bytes)
-            .collect(),
+        bytes,
     }
 }
 
@@ -253,7 +290,29 @@ pub fn draw(
 mod tests {
     use super::*;
     use crate::activity::Frame;
+    use crate::theme::Palette;
     use std::time::{Duration, Instant};
+    #[test]
+    fn newest_row_is_nearest_the_selected_edge() {
+        let row = |width, value| Image {
+            width,
+            height: 96,
+            bytes: vec![value; width as usize * 96 * 4],
+        };
+        let old = row(8, 1);
+        let new = row(4, 2);
+        let top = stack(&[&old, &new], Position::TopRight);
+        assert_eq!((top.width, top.height), (8, 204));
+        assert_eq!(&top.bytes[..16], &[0; 16]);
+        assert_eq!(top.bytes[16], 2);
+        assert_eq!(top.bytes[96 * 8 * 4], 0);
+        assert_eq!(top.bytes[108 * 8 * 4], 1);
+        let bottom = stack(&[&old, &new], Position::BottomLeft);
+        assert_eq!(bottom.bytes[0], 1);
+        assert_eq!(bottom.bytes[108 * 8 * 4], 2);
+        assert_eq!(bottom.bytes[108 * 8 * 4 + 16], 0);
+    }
+
     #[test]
     fn geometry_and_premultiplied_alpha() -> Result<()> {
         let font = font()?;
@@ -271,7 +330,7 @@ mod tests {
                 &font,
                 &motion,
                 &layout,
-                palette,
+                Colors(palette.values()),
                 start + Duration::from_millis(60),
             );
             assert_eq!((image.width, image.height), (432, 96));
@@ -300,7 +359,7 @@ mod tests {
                 &font,
                 &motion,
                 &layout,
-                Palette::Monochrome,
+                Colors(Palette::Monochrome.values()),
                 start + Duration::from_millis(150),
             );
             let ink: Vec<_> = image
