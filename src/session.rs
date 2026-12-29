@@ -161,39 +161,50 @@ impl Monitor {
             Err(_) => Access::Unknown,
         }
     }
-    pub fn drain(&mut self) -> Result<bool> {
+    pub fn drain(&mut self, privacy: &Privacy, access: Access) -> Result<bool> {
         let mut buffer = [0u8; 4096];
-        let mut changed = false;
+        let mut changed = Change::None;
         loop {
             match self.events.read(&mut buffer) {
                 Ok(0) => return Err("compositor disconnected".into()),
-                Ok(n) => changed |= transition(&mut self.prefix, &buffer[..n]),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(changed),
+                Ok(n) => changed = changed.max(transition(&mut self.prefix, &buffer[..n])),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    return Ok(match changed {
+                        Change::None => false,
+                        Change::Focus => {
+                            access != Access::Allowed
+                                || !privacy.excluded_apps.is_empty()
+                                || self.access(privacy) != Access::Allowed
+                        }
+                        Change::Reset => true,
+                    });
+                }
                 Err(e) => return Err(e.into()),
             }
         }
     }
 }
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Change {
+    None,
+    Focus,
+    Reset,
+}
 // Keep only the event name across reads. Payloads can include private window titles.
-fn transition(prefix: &mut Vec<u8>, bytes: &[u8]) -> bool {
-    let mut changed = false;
+fn transition(prefix: &mut Vec<u8>, bytes: &[u8]) -> Change {
+    let mut changed = Change::None;
     for &b in bytes {
         match b {
             b'\n' => prefix.clear(),
             b'>' if prefix.last() != Some(&b'>') => {
-                changed |= matches!(
-                    prefix.as_slice(),
-                    b"activewindow"
-                        | b"activewindowv2"
-                        | b"activelayout"
-                        | b"configreloaded"
-                        | b"focusedmon"
-                        | b"sessionlock"
-                        | b"locked"
-                        | b"lock"
-                        | b"unlock"
-                        | b"unlocked"
-                );
+                changed = changed.max(match prefix.as_slice() {
+                    b"activewindow" | b"activewindowv2" => Change::Focus,
+                    b"activelayout" | b"configreloaded" | b"focusedmon" | b"focusedmonv2"
+                    | b"sessionlock" | b"locked" | b"lock" | b"unlock" | b"unlocked" => {
+                        Change::Reset
+                    }
+                    _ => Change::None,
+                });
                 prefix.clear();
                 prefix.push(b'>');
             }
@@ -247,12 +258,27 @@ mod tests {
     #[test]
     fn split_notifications_discard_payload() {
         let mut prefix = Vec::new();
-        assert!(!transition(&mut prefix, b"windowtitle>>ignored\nactivewin"));
-        assert!(transition(&mut prefix, b"dowv2>>ignored"));
+        assert_eq!(
+            transition(&mut prefix, b"windowtitle>>ignored\nactivewin"),
+            Change::None
+        );
+        assert_eq!(transition(&mut prefix, b"dowv2>>ignored"), Change::Focus);
         assert_eq!(prefix, b">");
-        assert!(!transition(&mut prefix, b"activewindow>>ignored\n"));
-        assert!(transition(&mut prefix, b"focusedmon>>ignored\n"));
+        assert_eq!(
+            transition(&mut prefix, b"activewindow>>ignored\n"),
+            Change::None
+        );
+        assert_eq!(
+            transition(&mut prefix, b"focusedmon>>ignored\n"),
+            Change::Reset
+        );
         assert!(prefix.is_empty());
+        for events in [
+            b"lock>>1\nactivewindow>>ignored\n".as_slice(),
+            b"activewindowv2>>ignored\nactivelayout>>ignored\n",
+        ] {
+            assert_eq!(transition(&mut prefix, events), Change::Reset);
+        }
     }
     #[test]
     fn compositor_policy() -> Result<()> {
@@ -271,6 +297,8 @@ mod tests {
                 ("j/locked", r#"{"locked":false}"#),
                 ("j/activewindow", r#"{"class":"hidden-other"}"#),
                 ("j/locked", r#"{"locked":false}"#),
+                ("j/locked", r#"{"locked":false}"#),
+                ("j/locked", r#"{"locked":true}"#),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut request = vec![0; expected.len()];
@@ -310,13 +338,19 @@ mod tests {
             assert_eq!(monitor.access(&privacy), expected);
         }
         assert_eq!(monitor.access(&Privacy::default()), Access::Allowed);
+        let unrestricted = Privacy::default();
+        for reset in [false, true] {
+            other
+                .write_all(b"workspacev2>>1,1\nactivewindow>>ignored\nactivewindowv2>>ignored\n")?;
+            assert_eq!(monitor.drain(&unrestricted, Access::Allowed)?, reset);
+        }
         server.join().unwrap();
         assert_eq!(monitor.access(&privacy), Access::Unknown);
         other.write_all(b"activewindow>>ignored\n")?;
-        assert!(monitor.drain()?);
-        assert!(!monitor.drain()?);
+        assert!(monitor.drain(&privacy, Access::Allowed)?);
+        assert!(!monitor.drain(&privacy, Access::Allowed)?);
         drop(other);
-        assert!(monitor.drain().is_err());
+        assert!(monitor.drain(&privacy, Access::Allowed).is_err());
         fs::remove_dir_all(dir)?;
         Ok(())
     }

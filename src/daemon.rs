@@ -359,7 +359,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         if live && !fds[2].revents().is_empty() {
             drop(fds);
             let m = monitor.as_mut().ok_or("session monitor unavailable")?;
-            if m.drain()? {
+            if m.drain(&cfg.privacy, access)? {
                 reset = true;
             }
             continue;
@@ -561,7 +561,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                 panel.clear();
             } else {
                 if let Some(m) = &mut monitor {
-                    if m.drain()? || m.access(&cfg.privacy) != Access::Allowed {
+                    if m.drain(&cfg.privacy, access)? || m.access(&cfg.privacy) != Access::Allowed {
                         if let Some((mut stream, _)) = reply {
                             let _ = stream.write_all(b"error: session changed");
                         }

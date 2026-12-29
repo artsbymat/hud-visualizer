@@ -81,6 +81,34 @@ mod tests {
     use super::*;
     use std::time::Duration;
     #[test]
+    fn workspace_shortcuts_keep_super_held_between_digits() {
+        let mut input = crate::activity::Activity::default();
+        input.layout = crate::layout::Layout::preview();
+        input.reset(1);
+        let mut history = History::default();
+        let start = Instant::now();
+        for (ms, code, value) in [
+            (0, 125, 1),
+            (10, 2, 1),
+            (30, 2, 0),
+            (100, 3, 1),
+            (120, 3, 0),
+            (150, 125, 0),
+        ] {
+            let frame = input
+                .feed(0, evdev::InputEvent::new(1, code, value), true, false)
+                .unwrap();
+            history.push(frame, start + Duration::from_millis(ms), 1500, 3);
+        }
+        history.advance(start + Duration::from_millis(300));
+        assert_eq!(history.rows.len(), 2);
+        for (row, code) in history.rows.iter().zip([2, 3]) {
+            assert_eq!(row.frame.faces, [Face::Super, Face::Key(code)]);
+            assert!(row.frame.pressed.is_empty());
+        }
+    }
+
+    #[test]
     fn shortcuts_release_and_expire_independently() {
         let start = Instant::now();
         let mut history = History::default();
