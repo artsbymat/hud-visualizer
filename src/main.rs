@@ -52,7 +52,11 @@ fn main() -> Result<()> {
             .get(1)
             .ok_or("usage: hudv benchmark <seconds>")?
             .parse()?;
-        return benchmark::run(seconds);
+        return match &arguments[2..] {
+            [] => benchmark::run(seconds),
+            [name] if name == "cursor" => benchmark::cursor(seconds),
+            _ => Err("usage: hudv benchmark <seconds> [cursor]".into()),
+        };
     }
     if !matches!(
         arguments.first().map(String::as_str),

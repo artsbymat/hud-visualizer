@@ -90,6 +90,8 @@ primary = "#67D4F1"
 info = "primary"
 ```
 
+Run `hudv benchmark 10 cursor` for synthetic halo motion at 60 scheduled updates per second (1–60 seconds). It moves only the overlay. The synthetic event time is the scheduled tick. Commit time is sampled after the client queues the surface commit. Presentation requires monotonic compositor feedback. Neither workload measures physical input latency.
+
 ## Experimental cursor halo
 
 With `hudv daemon --activity` running, use `hudv toggle cursor` in another terminal and check `hudv status`. To enable tracking at startup, set `enabled = true` under `[cursor]`. Tracking requires one seat, named wl_output v4 outputs at scale 1–2 and access to Wayland cursor-session metadata. The daemon experimentally routes one session per output (up to 16). Ambiguous ownership, rotated outputs and missing names disable tracking. Crossings, hotplug, mixed DPI and refresh rates need hardware testing. Standalone previews and diagnostics require a single output. Physical cursor buffers use the preferred surface scale. Hotspots round to the nearest logical pixel. Fractional alignment still needs hardware verification. If tracking is unavailable, the keyboard and mouse HUD can still run.

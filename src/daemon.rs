@@ -674,7 +674,7 @@ hudv status | pause | resume | preview [history] | reload | stop
 hudv toggle [keyboard|mouse|cursor]
 hudv preview cursor [left|right|middle|back|forward|hold|drag|ripple|pulse|flash|none]
 hudv profile tutorial|presentation|minimal
-hudv benchmark <seconds>
+hudv benchmark <seconds> [cursor]
 hudv cursor-preview [circle|squircle|rhombus] [seconds] (default 15, range 1..60)
 hudv cursor-preview [--shape NAME] [--visibility MODE] [--effect NAME] [--size PX]
                     [--thickness PX] [--opacity VALUE] [--color COLOR] [--duration SEC]

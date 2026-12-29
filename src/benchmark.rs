@@ -43,6 +43,8 @@ pub struct Feedback {
     submitted: usize,
     peak_pending: usize,
     commits: Vec<u64>,
+    pending: std::collections::VecDeque<(u64, u64)>,
+    after_commit: Vec<u64>,
     events: Vec<u64>,
     delays: Vec<u64>,
     first: Option<u64>,
@@ -51,21 +53,42 @@ pub struct Feedback {
 impl Feedback {
     pub fn commit(&mut self, timing: Timing, commit: u64) {
         self.submitted += 1;
+        if self.pending.len() == 64 {
+            self.pending.pop_front();
+        }
+        self.pending.push_back((timing.frame, commit));
         self.peak_pending = self
             .peak_pending
             .max(self.submitted - self.presented - self.discarded);
         if let Some(event) = timing.event {
-            self.commits.push((commit - event) / 1000);
+            self.commits.push(commit.saturating_sub(event) / 1000);
         }
+    }
+    fn take_commit(&mut self, timing: Timing) -> Option<u64> {
+        let index = self
+            .pending
+            .iter()
+            .position(|(frame, _)| *frame == timing.frame)?;
+        self.pending.remove(index).map(|(_, time)| time)
+    }
+    pub fn discard(&mut self, timing: Timing) {
+        self.take_commit(timing);
+        self.discarded += 1;
     }
     pub fn record(&mut self, timing: Timing, shown: u64) {
         let sent = timing.frame;
+        if let Some(commit) = self
+            .take_commit(timing)
+            .filter(|c| self.monotonic && shown >= *c)
+        {
+            self.after_commit.push((shown - commit) / 1000);
+        }
         self.presented += 1;
         self.first.get_or_insert(shown);
         self.last = shown;
         if self.monotonic && shown >= sent {
             if let Some(event) = timing.event {
-                self.events.push((shown - event) / 1000);
+                self.events.push(shown.saturating_sub(event) / 1000);
             }
             self.delays.push((shown - sent) / 1000);
         }
@@ -89,10 +112,63 @@ impl Feedback {
                 (self.presented - 1) as f64 * 1e9 / (self.last - first) as f64
             );
         }
+        distribution("commit_to_presentation", &mut self.after_commit);
         distribution("frame_to_presentation", &mut self.delays);
         distribution(&format!("{event_name}_to_commit"), &mut self.commits);
         distribution(&format!("{event_name}_to_presentation"), &mut self.events);
     }
+}
+fn wait_frame(surface: &mut Halo) -> Result<()> {
+    while surface.pending() {
+        use rustix::event::{poll, PollFd, Timespec};
+        let fd = surface.display();
+        let mut fds = [PollFd::new(&fd, surface.interests())];
+        let ready = poll(
+            &mut fds,
+            Some(&Timespec {
+                tv_sec: 1,
+                tv_nsec: 0,
+            }),
+        )?;
+        if ready == 0 {
+            return Err("frame callback timeout".into());
+        }
+        let events = fds[0].revents();
+        drop(fd);
+        surface.dispatch(events)?;
+    }
+    Ok(())
+}
+
+pub fn cursor(seconds: u64) -> Result<()> {
+    if !(1..=60).contains(&seconds) {
+        return Err("benchmark duration must be 1..60 seconds".into());
+    }
+    let mut preview = crate::cursor_preview::Preview::new(crate::cursor::Settings::default());
+    let start = Instant::now();
+    let epoch = timestamp();
+    let mut tick = 0;
+    let mut skipped = 0;
+    while tick < seconds * 60 {
+        if let Some(surface) = preview.surface.as_mut() {
+            wait_frame(surface)?;
+        }
+        let scheduled = start + Duration::from_nanos(tick * 1_000_000_000 / 60);
+        std::thread::sleep(scheduled.saturating_duration_since(Instant::now()));
+        let current = ((timestamp() - epoch) * 60 / 1_000_000_000)
+            .max(tick)
+            .min(seconds * 60 - 1);
+        skipped += current - tick;
+        tick = current + 1;
+        let x = 240 + ((current % 240) as i32 - 120).abs() * 3;
+        preview.update(Some((x, 240)), epoch + current * 1_000_000_000 / 60)?;
+    }
+    println!("skipped={skipped}");
+    if let Some(mut surface) = preview.surface {
+        std::thread::sleep(Duration::from_millis(60));
+        surface.report("synthetic_event")?;
+    }
+    Ok(())
 }
 pub fn run(seconds: u64) -> Result<()> {
     if !(1..=60).contains(&seconds) {
@@ -113,24 +189,7 @@ pub fn run(seconds: u64) -> Result<()> {
     let mut action = 0u64;
     while tick < seconds * 60 {
         if let Some(surface) = panel.as_mut() {
-            while surface.pending() {
-                use rustix::event::{poll, PollFd, Timespec};
-                let fd = surface.display();
-                let mut fds = [PollFd::new(&fd, surface.interests())];
-                let ready = poll(
-                    &mut fds,
-                    Some(&Timespec {
-                        tv_sec: 1,
-                        tv_nsec: 0,
-                    }),
-                )?;
-                if ready == 0 {
-                    return Err("frame callback timeout".into());
-                }
-                let events = fds[0].revents();
-                drop(fd);
-                surface.dispatch(events)?;
-            }
+            wait_frame(surface)?;
         }
         let scheduled = start + Duration::from_nanos(tick * 1_000_000_000 / 60);
         std::thread::sleep(scheduled.saturating_duration_since(Instant::now()));
@@ -227,6 +286,7 @@ fn feedback_separates_scheduled_events_from_animation_frames() {
     stats.record(animation, 15000);
     assert_eq!(stats.peak_pending, 2);
     assert_eq!(stats.delays, [7, 7]);
+    assert_eq!(stats.after_commit, [6, 6]);
     assert_eq!(stats.commits, [5]);
     assert_eq!(stats.events, [11]);
     stats.monotonic = false;
@@ -234,4 +294,23 @@ fn feedback_separates_scheduled_events_from_animation_frames() {
     stats.record(event, 18000);
     assert_eq!(stats.events, [11]);
     assert_eq!(stats.commits, [5, 6]);
+}
+
+#[test]
+fn feedback_discards_and_out_of_order_presentations_match_their_commits() {
+    let mut stats = Feedback {
+        monotonic: true,
+        ..Default::default()
+    };
+    let stamp = |frame| Timing { frame, event: None };
+    for i in 0..100 {
+        stats.commit(stamp(i), i * 1000);
+    }
+    assert_eq!(stats.pending.len(), 64);
+    stats.discard(stamp(90));
+    stats.record(stamp(99), 100000);
+    stats.record(stamp(98), 101000);
+    assert_eq!(stats.after_commit, [1, 3]);
+    assert_eq!(stats.pending.len(), 61);
+    assert!(cursor(0).is_err() && cursor(61).is_err());
 }

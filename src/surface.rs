@@ -79,7 +79,7 @@ impl Dispatch<feedback::WpPresentationFeedback, Timing> for State {
                     .saturating_add(u64::from(tv_nsec));
                 state.feedback.record(*sent, shown)
             }
-            feedback::Event::Discarded => state.feedback.discarded += 1,
+            feedback::Event::Discarded => state.feedback.discard(*sent),
             _ => (),
         }
     }
