@@ -1,0 +1,25 @@
+pkgname=hud-visualizer
+pkgver=0.0.0
+pkgrel=1
+pkgdesc='Keyboard and mouse activity overlay for Hyprland'
+arch=('x86_64')
+depends=('glibc' 'gcc-libs' 'libxkbcommon' 'xkeyboard-config' 'ttf-dejavu')
+makedepends=('cargo')
+source=("$pkgname-$pkgver.tar")
+sha256sums=('7e0592c00ed60599c3d91c3d95c76155414becbbc1e186b696898e06758d82d2')
+
+build() {
+    cd "$pkgname-$pkgver"
+    cargo build --release --locked
+}
+
+check() {
+    cd "$pkgname-$pkgver"
+    cargo test --release --locked
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    install -Dm755 target/release/hudv "$pkgdir/usr/bin/hudv"
+    install -Dm644 config/default.toml "$pkgdir/usr/share/$pkgname/default.toml"
+}
