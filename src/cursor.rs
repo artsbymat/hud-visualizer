@@ -16,6 +16,7 @@ use std::{
 };
 use visibility::{Visibility, VisibilityState};
 
+#[cfg(test)]
 const LIFE: Duration = Duration::from_millis(350);
 const TINT: Duration = Duration::from_millis(150);
 const LIMIT: usize = 4;
@@ -48,6 +49,16 @@ enum Effect {
     None,
 }
 
+#[derive(Clone, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ButtonColors {
+    left: Option<String>,
+    right: Option<String>,
+    middle: Option<String>,
+    back: Option<String>,
+    forward: Option<String>,
+}
+
 #[derive(Clone, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -65,6 +76,15 @@ pub struct Settings {
     #[serde(skip)]
     pub idle: u32,
     effect: Effect,
+    effect_duration: u64,
+    hold: Option<bool>,
+    pub hold_opacity: f32,
+    pub glow_intensity: f32,
+    ripple_thickness: i32,
+    ripple_expansion: f32,
+    colors: Box<ButtonColors>,
+    #[serde(skip)]
+    resolved: [Option<u32>; 5],
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -82,12 +102,28 @@ impl Default for Settings {
             color: "primary".into(),
             idle: crate::theme::Palette::Aurora.values()[0],
             effect: Effect::Ripple,
+            effect_duration: 350,
+            hold: None,
+            hold_opacity: 0.19,
+            glow_intensity: 1.,
+            ripple_thickness: 3,
+            ripple_expansion: 1.53,
+            colors: Box::default(),
+            resolved: [None; 5],
         }
     }
 }
 impl Settings {
     pub fn needs_buttons(&self) -> bool {
-        self.ripples || self.visibility != Visibility::Always
+        (self.ripples && self.effect != Effect::None)
+            || self.hold.unwrap_or(self.ripples)
+            || self.visibility != Visibility::Always
+    }
+    fn lifetime(&self) -> Duration {
+        Duration::from_millis(self.effect_duration)
+    }
+    fn button_color(&self, button: usize, colors: Colors) -> u32 {
+        self.resolved[button].unwrap_or_else(|| colors.color(Face::Mouse(button)))
     }
     pub fn validate(&mut self, colors: Colors) -> Result<()> {
         if !(1..=60000).contains(&self.idle_timeout) {
@@ -103,14 +139,50 @@ impl Settings {
         {
             return Err("invalid cursor geometry or opacity".into());
         }
-        self.idle = colors.resolve_color(&self.color)?;
+        if !(1..=5000).contains(&self.effect_duration) {
+            return Err("cursor.effect_duration must be 1..5000 ms".into());
+        }
+        if !(0.0..=1.).contains(&self.hold_opacity) {
+            return Err("cursor.hold_opacity must be 0..1".into());
+        }
+        if !(0.0..=2.).contains(&self.glow_intensity) {
+            return Err("cursor.glow_intensity must be 0..2".into());
+        }
+        if !(1..=12).contains(&self.ripple_thickness) {
+            return Err("cursor.ripple_thickness must be 1..12".into());
+        }
+        if !(1.0..=2.).contains(&self.ripple_expansion) {
+            return Err("cursor.ripple_expansion must be 1..2".into());
+        }
+        self.idle = colors
+            .resolve_color(&self.color)
+            .map_err(|_| "invalid cursor.color")?;
+        let c = &self.colors;
+        for (dest, value) in self
+            .resolved
+            .iter_mut()
+            .zip([&c.left, &c.right, &c.middle, &c.back, &c.forward])
+        {
+            *dest = value
+                .as_deref()
+                .map(|v| colors.resolve_color(v))
+                .transpose()
+                .map_err(|_| "invalid cursor.colors role or #RRGGBB")?;
+        }
         Ok(())
     }
     pub fn side(&self) -> i32 {
         self.size + 48
     }
     fn effect_side(&self) -> i32 {
-        2 * ((self.size as f32 * 0.765).ceil() as i32 + 4)
+        let expansion = match self.effect {
+            Effect::Ripple => self.ripple_expansion,
+            Effect::Pulse => 1.24,
+            _ => 1.,
+        };
+        2 * ((self.size as f32 * expansion / 2.).ceil() as i32
+            + (self.ripple_thickness + 1) / 2
+            + 2)
     }
 }
 
@@ -165,7 +237,8 @@ impl Click {
                 self.layer.insert(layer)
             }
         };
-        let t = now.saturating_duration_since(self.start).as_secs_f32() / LIFE.as_secs_f32();
+        let t = now.saturating_duration_since(self.start).as_secs_f32()
+            / style.lifetime().as_secs_f32();
         layer.replace(effect_frame(style, self.color, t))
     }
 }
@@ -176,14 +249,21 @@ fn effect_frame(style: &Settings, color: u32, t: f32) -> Image {
     let pulse = radius * (1. + 0.24 * (std::f32::consts::PI * t).sin());
 
     let mut bytes = vec![0; (side * side * 4) as usize];
-    let radii = [0.28, 0.53].map(|growth| radius * (1. + growth * (1. - (1. - t).powi(2))));
+    let radii = [
+        (style.ripple_expansion - 1.) * 28. / 53.,
+        style.ripple_expansion - 1.,
+    ]
+    .map(|growth| radius * (1. + growth * (1. - (1. - t).powi(2))));
     let strength = [0.9 * (1. - t), 0.7 * (1. - t).powi(2)];
     for (i, pixel) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let offset = |v: i32| v as f32 + 0.5 - side as f32 / 2.;
         let x = offset(i as i32 % side);
         let y = offset(i as i32 / side);
         let r = style.shape.distance(x, y);
-        let wave = |j: usize| strength[j] * (2. - (r - radii[j]).abs()).clamp(0., 1.);
+        let wave = |j: usize| {
+            strength[j]
+                * ((style.ripple_thickness as f32 + 1.) / 2. - (r - radii[j]).abs()).clamp(0., 1.)
+        };
         let coverage = match style.effect {
             Effect::Ripple => 1. - (1. - wave(0)) * (1. - wave(1)),
             Effect::Pulse => {
@@ -268,8 +348,12 @@ impl Cursor {
         }
     }
     pub fn demo(&mut self, button: usize, colors: Colors, now: Instant) {
-        self.demo_until = Some(now + LIFE);
-        self.demo_color = Some(colors.color(Face::Mouse(button)));
+        self.demo_until = Some(now + self.style.lifetime().max(TINT));
+        self.demo_color = self
+            .style
+            .hold
+            .unwrap_or(self.style.ripples)
+            .then(|| self.style.button_color(button, colors));
         self.click(button, colors, now);
     }
     pub fn input(&mut self, device: usize, event: evdev::InputEvent, colors: Colors) {
@@ -292,7 +376,7 @@ impl Cursor {
             }
         } else if pressed && self.position().is_some() {
             self.held
-                .push((device, button, colors.color(Face::Mouse(button))));
+                .push((device, button, self.style.button_color(button, colors)));
             self.visibility.button(&self.style, now, true);
             self.click(button, colors, now);
         }
@@ -304,7 +388,7 @@ impl Cursor {
         self.push(origin, button, colors, now);
     }
     fn push(&mut self, origin: Point, button: usize, colors: Colors, now: Instant) {
-        if !self.style.ripples || self.style.effect == Effect::None {
+        if self.style.opacity == 0. || !self.style.ripples || self.style.effect == Effect::None {
             return;
         }
         if self.clicks.len() == LIMIT {
@@ -312,18 +396,19 @@ impl Cursor {
         }
         self.clicks.push_back(Click {
             origin,
-            color: colors.color(Face::Mouse(button)),
+            color: self.style.button_color(button, colors),
             start: now,
             layer: None,
         });
     }
     fn tint(&self, now: Instant) -> Option<u32> {
         if let Some(end) = self.demo_until {
-            self.demo_color.filter(|_| now < end - LIFE + TINT)
+            self.demo_color
+                .filter(|_| now < end - self.style.lifetime().max(TINT) + TINT)
         } else {
             self.held
                 .last()
-                .filter(|_| self.style.ripples)
+                .filter(|_| self.style.hold.unwrap_or(self.style.ripples))
                 .map(|entry| entry.2)
         }
     }
@@ -353,7 +438,7 @@ impl Cursor {
         }
         self.clicks
             .front()
-            .map(|c| c.start + LIFE)
+            .map(|c| c.start + self.style.lifetime())
             .into_iter()
             .chain(
                 self.visibility
@@ -362,7 +447,7 @@ impl Cursor {
             .chain(self.demo_until)
             .chain(
                 self.demo_until
-                    .map(|end| end - LIFE + TINT)
+                    .map(|end| end - self.style.lifetime().max(TINT) + TINT)
                     .filter(|t| *t > now),
             )
             .min()
@@ -421,7 +506,8 @@ impl Cursor {
             *self = Self::new(&self.style);
             return Ok(());
         }
-        self.clicks.retain(|c| now < c.start + LIFE);
+        self.clicks
+            .retain(|c| now < c.start + self.style.lifetime());
         self.visibility.advance(&self.style, now);
         if let Some(target) = self.target(now) {
             if self.submitted != Some(target) && !self.ring.as_ref().is_some_and(Halo::pending) {
@@ -737,4 +823,30 @@ mod visibility_tests {
         assert!(c.held.is_empty() && c.clicks.is_empty());
         assert_eq!(c.next(t(160)), None);
     }
+}
+
+#[test]
+fn custom_hold_and_effects_are_independent() {
+    let colors = Colors(crate::theme::Palette::Frost.values());
+    let mut style: Settings = toml::from_str(
+        "ripples=false\nhold=true\neffect_duration=999\n[colors]\nleft='danger'\nright='#123456'",
+    )
+    .unwrap();
+    style.validate(colors).unwrap();
+    assert_eq!(style.button_color(0, colors), colors.0[4]);
+    assert_eq!(style.button_color(1, colors), 0x123456);
+    assert_eq!(style.lifetime(), Duration::from_millis(999));
+    assert!(style.needs_buttons());
+    let mut c = Cursor::new(&style);
+    let t = Instant::now();
+    c.observe(Some((2, 3)), t);
+    c.input_at(0, evdev::InputEvent::new(1, 272, 1), colors, t);
+    assert_eq!(c.tint(t), Some(colors.0[4]));
+    assert!(c.clicks.is_empty());
+    c.style.hold = Some(false);
+    assert!(!c.style.needs_buttons());
+    c.style.ripples = true;
+    c.input_at(0, evdev::InputEvent::new(1, 273, 1), colors, t);
+    assert_eq!(c.tint(t), None);
+    assert_eq!(c.clicks[0].color, 0x123456);
 }

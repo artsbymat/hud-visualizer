@@ -29,6 +29,19 @@ glow = true
 opacity = 1.0
 color = "primary"
 effect = "ripple"
+effect_duration = 350
+hold = true
+hold_opacity = 0.19
+glow_intensity = 1.0
+ripple_thickness = 3
+ripple_expansion = 1.53
+
+[cursor.colors]
+left = "primary"
+right = "secondary"
+middle = "positive"
+back = "danger"
+forward = "info"
 
 [animation]
 display_duration = 1500

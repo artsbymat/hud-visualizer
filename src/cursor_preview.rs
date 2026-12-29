@@ -17,7 +17,10 @@ pub(crate) fn raster(style: &Settings, color: u32, active: bool, alpha: u8) -> V
                     return 0.;
                 }
                 let d = (depth - width / 2.) / (blur / 2.);
-                opacity * width / ((std::f32::consts::PI / 2.).sqrt() * blur) * (-0.5 * d * d).exp()
+                (style.glow_intensity * opacity * width
+                    / ((std::f32::consts::PI / 2.).sqrt() * blur)
+                    * (-0.5 * d * d).exp())
+                .min(1.)
             };
             let ambient = glow(10., 13., 0.565);
             let inner = glow(6., 5., 0.855);
@@ -27,7 +30,7 @@ pub(crate) fn raster(style: &Settings, color: u32, active: bool, alpha: u8) -> V
             let fill = if depth <= 0. {
                 0.
             } else if active {
-                0.19
+                style.hold_opacity
             } else {
                 0.02
             };
