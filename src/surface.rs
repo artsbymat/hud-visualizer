@@ -1,5 +1,7 @@
+mod output;
 use super::{Point, Result};
 use crate::benchmark::{timestamp, Timing};
+use crate::render::Scale;
 use std::{fs::File, io::Write, os::fd::AsFd};
 use std::{
     os::unix::fs::FileExt,
@@ -23,6 +25,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 #[derive(Default)]
 struct State {
+    outputs: output::Outputs,
     feedback: crate::benchmark::Feedback,
     pending: bool,
     ready: bool,
@@ -93,7 +96,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     }
 }
 delegate_noop!(State:ignore wl_compositor::WlCompositor);
-delegate_noop!(State:ignore wl_surface::WlSurface);
+
 delegate_noop!(State:ignore wl_region::WlRegion);
 delegate_noop!(State:ignore wl_shm::WlShm);
 delegate_noop!(State:ignore wl_shm_pool::WlShmPool);
@@ -144,7 +147,10 @@ pub struct Halo {
     state: State,
     surface: wl_surface::WlSurface,
     layer: layer::ZwlrLayerSurfaceV1,
-    buffer: Buffer,
+    buffer: Option<Buffer>,
+    viewport: Option<wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport>,
+    logical: (i32, i32),
+    rendered_scale: Scale,
     spare: Vec<Buffer>,
     allocations: usize,
     shm: wl_shm::WlShm,
@@ -167,32 +173,30 @@ impl Halo {
                 bytes.extend(argb.to_ne_bytes());
             }
         }
-        Self::map(
-            crate::render::Image {
-                width: SIZE,
-                height: SIZE,
-                bytes,
-            },
-            None,
-            false,
-        )
+        let mut halo = Self::map((SIZE, SIZE), None, false)?;
+        halo.buffer = Some(Self::buffer(
+            &halo.shm,
+            &halo.queue.handle(),
+            SIZE,
+            SIZE,
+            &bytes,
+        )?);
+        Ok(halo)
     }
-    pub fn hud(image: crate::render::Image, hud: crate::position::Hud) -> Result<Self> {
-        let mut panel = Self::map(image, Some(hud), false)?;
-
-        panel.commit()?;
-        Ok(panel)
+    pub fn hud(size: (i32, i32), hud: crate::position::Hud, measure: bool) -> Result<Self> {
+        Self::map(size, Some(hud), measure)
+    }
+    pub fn scale(&self) -> Scale {
+        self.state.outputs.scale(self.surface.version())
+    }
+    pub fn needs_redraw(&self) -> bool {
+        self.rendered_scale != self.scale()
     }
     fn map(
-        image: crate::render::Image,
+        (width, height): (i32, i32),
         hud: Option<crate::position::Hud>,
         measure: bool,
     ) -> Result<Self> {
-        let crate::render::Image {
-            width,
-            height,
-            bytes,
-        } = image;
         let c = Connection::connect_to_env()?;
         let (globals, mut queue) = registry_queue_init::<State>(&c)?;
         let q = &queue.handle();
@@ -201,10 +205,11 @@ impl Halo {
         } else {
             None
         };
-        let comp: wl_compositor::WlCompositor = globals.bind(q, 1..=4, ())?;
+        let comp: wl_compositor::WlCompositor = globals.bind(q, 1..=6, ())?;
         let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ())?;
         let layers: shell::ZwlrLayerShellV1 = globals.bind(q, 1..=4, ())?;
         let surface = comp.create_surface(q, ());
+        let viewport = hud.and_then(|_| output::setup(&globals, q, &surface));
         let layer = layers.get_layer_surface(
             &surface,
             None,
@@ -251,7 +256,7 @@ impl Halo {
         if state.closed {
             return Err("layer closed".into());
         }
-        let buffer = Self::buffer(&shm, q, width, height, &bytes)?;
+
         Ok(Self {
             writable_needed: false,
             paced: hud.is_some(),
@@ -260,9 +265,12 @@ impl Halo {
             state,
             surface,
             layer,
-            buffer,
+            buffer: None,
+            viewport,
+            logical: (width, height),
+            rendered_scale: Scale::default(),
             spare: Vec::new(),
-            allocations: 1,
+            allocations: 0,
             shm,
         })
     }
@@ -295,17 +303,6 @@ impl Halo {
             size: (width, height),
         })
     }
-    pub fn measured(image: &crate::render::Image, hud: crate::position::Hud) -> Result<Self> {
-        Self::map(
-            crate::render::Image {
-                width: image.width,
-                height: image.height,
-                bytes: image.bytes.clone(),
-            },
-            Some(hud),
-            true,
-        )
-    }
     pub fn measure(&mut self, image: crate::render::Image, stamp: Timing) -> Result<()> {
         if let Some(presentation) = &self.presentation {
             presentation.feedback(&self.surface, &self.queue.handle(), stamp);
@@ -324,7 +321,18 @@ impl Halo {
         Ok(())
     }
     pub fn replace(&mut self, image: crate::render::Image) -> Result<()> {
-        let size = (image.width, image.height);
+        let logical = (image.width, image.height);
+        let size = (image.scale.px(image.width), image.scale.px(image.height));
+        if self.logical != logical || self.buffer.is_none() || image.scale != self.rendered_scale {
+            self.logical = logical;
+            self.rendered_scale = image.scale;
+            self.layer.set_size(logical.0 as u32, logical.1 as u32);
+            if let Some(viewport) = &self.viewport {
+                viewport.set_destination(logical.0, logical.1);
+            } else if self.surface.version() >= 3 {
+                self.surface.set_buffer_scale(image.scale.px(1));
+            }
+        }
         let next = if let Some(index) = self.spare.iter().position(|b| {
             b.size == size
                 && b.object
@@ -339,18 +347,17 @@ impl Halo {
             Self::buffer(
                 &self.shm,
                 &self.queue.handle(),
-                image.width,
-                image.height,
+                size.0,
+                size.1,
                 &image.bytes,
             )?
         };
-        if self.buffer.size != size {
-            self.layer.set_size(image.width as u32, image.height as u32);
+        if let Some(old) = self.buffer.replace(next) {
+            if self.spare.len() >= 2 {
+                self.spare.remove(0).object.destroy();
+            }
+            self.spare.push(old);
         }
-        if self.spare.len() >= 2 {
-            self.spare.remove(0).object.destroy();
-        }
-        self.spare.push(std::mem::replace(&mut self.buffer, next));
         self.commit()
     }
     pub fn place(&mut self, (x, y): Point) -> Result<()> {
@@ -405,8 +412,14 @@ impl Halo {
             self.surface.frame(&self.queue.handle(), ());
             self.state.pending = true;
         }
-        self.surface.attach(Some(&self.buffer.object), 0, 0);
-        self.surface.damage(0, 0, i32::MAX, i32::MAX);
+        let buffer = self.buffer.as_ref().ok_or("missing surface buffer")?;
+        self.surface.attach(Some(&buffer.object), 0, 0);
+        if self.surface.version() >= 4 {
+            self.surface
+                .damage_buffer(0, 0, buffer.size.0, buffer.size.1);
+        } else {
+            self.surface.damage(0, 0, self.logical.0, self.logical.1);
+        }
         self.surface.commit();
         if self.paced {
             self.flush()?;
@@ -438,9 +451,18 @@ pub fn protocols() -> Result<()> {
     let (globals, _) = registry_queue_init::<State>(&c)?;
     globals.contents().with_list(|list| {
         for global in list {
-            if ["pointer", "cursor", "seat", "presentation", "session_lock"]
-                .iter()
-                .any(|s| global.interface.contains(s))
+            if [
+                "pointer",
+                "cursor",
+                "seat",
+                "presentation",
+                "session_lock",
+                "fractional_scale",
+                "viewporter",
+                "wl_output",
+            ]
+            .iter()
+            .any(|s| global.interface.contains(s))
             {
                 println!("{} v{}", global.interface, global.version)
             }

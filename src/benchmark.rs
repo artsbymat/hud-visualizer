@@ -162,12 +162,21 @@ pub fn run(seconds: u64) -> Result<()> {
             }
         }
         history.advance(now);
-        let image = render::compose(&mut history.rows, hud.position, &font, &layout, colors, now);
-        build.push(now.elapsed().as_micros());
         let surface = match &mut panel {
             Some(surface) => surface,
-            None => panel.insert(Halo::measured(&image, hud)?),
+            None => panel.insert(Halo::hud(render::dimensions(&history.rows), hud, true)?),
         };
+        let raster = Instant::now();
+        let image = render::compose(
+            &mut history.rows,
+            surface.scale(),
+            hud.position,
+            &font,
+            &layout,
+            colors,
+            now,
+        );
+        build.push(raster.elapsed().as_micros());
         surface.measure(
             image,
             Timing {

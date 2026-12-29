@@ -546,7 +546,9 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         if clear {
             panel = None;
         }
-        if !panel.as_ref().is_some_and(Halo::pending) && history.advance(now) {
+        if !panel.as_ref().is_some_and(Halo::pending)
+            && (history.advance(now) || panel.as_ref().is_some_and(Halo::needs_redraw))
+        {
             if history.rows.is_empty() {
                 panel = None;
             } else {
@@ -564,19 +566,24 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                         font = Some(render::font()?)
                     }
                     let font = font.as_ref().ok_or("font unavailable")?;
+                    let surface = match &mut panel {
+                        Some(surface) => surface,
+                        None => panel.insert(Halo::hud(
+                            render::dimensions(&history.rows),
+                            cfg.hud,
+                            false,
+                        )?),
+                    };
                     let image = render::compose(
                         &mut history.rows,
+                        surface.scale(),
                         cfg.hud.position,
                         font,
                         &activity.layout,
                         cfg.colors,
                         now,
                     );
-                    if let Some(existing) = panel.as_mut() {
-                        existing.replace(image)?
-                    } else {
-                        panel = Some(Halo::hud(image, cfg.hud)?);
-                    }
+                    surface.replace(image)?;
                     commits += 1;
                     Ok(())
                 })();

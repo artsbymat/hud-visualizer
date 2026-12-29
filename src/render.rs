@@ -2,7 +2,26 @@ use crate::{activity::Face, layout::Layout, motion::Motion, Result};
 use crate::{position::Position, theme::Colors};
 use ab_glyph::{point, Font, FontVec, PxScale, ScaleFont};
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Scale(u32);
+impl Default for Scale {
+    fn default() -> Self {
+        Self(120)
+    }
+}
+impl Scale {
+    pub fn new(units: u32) -> Self {
+        Self(units.clamp(60, 480))
+    }
+    pub fn px(self, logical: i32) -> i32 {
+        (logical * self.0 as i32 + 60) / 120
+    }
+    fn factor(self) -> f32 {
+        self.0 as f32 / 120.
+    }
+}
 pub struct Image {
+    pub scale: Scale,
     pub width: i32,
     pub height: i32,
     pub bytes: Vec<u8>,
@@ -54,6 +73,7 @@ fn foreground(base: u32) -> u32 {
 
 pub fn compose(
     rows: &mut [Motion],
+    scale: Scale,
     position: Position,
     font: &FontVec,
     layout: &Layout,
@@ -62,8 +82,8 @@ pub fn compose(
 ) -> Image {
     let mut images = Vec::with_capacity(rows.len());
     for row in rows {
-        if row.cached.is_none() {
-            row.cached = Some(draw(font, row, layout, colors, now));
+        if row.cached.as_ref().is_none_or(|image| image.scale != scale) {
+            row.cached = Some(draw(font, row, layout, colors, now, scale));
         }
         if let Some(image) = row.cached.as_ref() {
             images.push(image)
@@ -74,16 +94,25 @@ pub fn compose(
 fn stack(rows: &[&Image], position: Position) -> Image {
     let width = rows.iter().map(|row| row.width).max().unwrap_or(0);
     let height = rows.len() as i32 * 108 - 12;
-    let mut bytes = vec![0; (width * height * 4) as usize];
+    let scale = rows[0].scale;
+    let stride = scale.px(width);
+    let mut bytes = vec![0; (stride * scale.px(height) * 4) as usize];
     for (i, row) in rows.iter().enumerate() {
-        let y = position.row(i, rows.len()) as i32 * 108;
-        let x = position.offset(width - row.width);
-        for (line, pixels) in row.bytes.chunks_exact(row.width as usize * 4).enumerate() {
-            let start = ((y + line as i32) * width + x) as usize * 4;
+        let y = scale
+            .px(position.row(i, rows.len()) as i32 * 108)
+            .min(scale.px(height) - scale.px(row.height));
+        let x = position.offset(stride - scale.px(row.width));
+        for (line, pixels) in row
+            .bytes
+            .chunks_exact(scale.px(row.width) as usize * 4)
+            .enumerate()
+        {
+            let start = ((y + line as i32) * stride + x) as usize * 4;
             bytes[start..start + pixels.len()].copy_from_slice(pixels);
         }
     }
     Image {
+        scale,
         width,
         height,
         bytes,
@@ -107,11 +136,15 @@ fn blend(a: u32, b: u32, t: f32) -> u32 {
     pair(a, b) | (pair(a >> 8, b >> 8) << 8)
 }
 struct Canvas {
+    scale: Scale,
     pixels: Vec<u32>,
     w: i32,
 }
 impl Canvas {
     fn rect(&mut self, [x, y, w, h, r]: [i32; 5], top: u32, bottom: u32) {
+        let px = |n| self.scale.px(n);
+        let (w, h) = (px(x + w) - px(x), px(y + h) - px(y));
+        let (x, y, r) = (px(x), px(y), px(r).min(w / 2).min(h / 2));
         for j in 0..h {
             let color = blend(top, bottom, j as f32 / h as f32);
             let start = ((y + j) * self.w + x) as usize;
@@ -137,6 +170,8 @@ impl Canvas {
         self.rect(rect, color, color)
     }
     fn text(&mut self, font: &FontVec, label: &str, [cx, cy, max]: [i32; 3], size: f32, ink: u32) {
+        let [cx, cy, max] = [cx, cy, max].map(|v| self.scale.px(v));
+        let size = size * self.scale.factor();
         let scaled = font.as_scaled(PxScale::from(size));
         let len: f32 = label
             .chars()
@@ -180,18 +215,29 @@ impl Canvas {
         }
     }
 }
-pub fn draw(
+fn row_width(row: &Motion) -> i32 {
+    24 + row.frame.faces.iter().map(|f| width(*f) + 12).sum::<i32>()
+}
+pub fn dimensions(rows: &[Motion]) -> (i32, i32) {
+    (
+        rows.iter().map(row_width).max().unwrap_or_default(),
+        rows.len() as i32 * 108 - 12,
+    )
+}
+fn draw(
     font: &FontVec,
     motion: &Motion,
     layout: &Layout,
     palette: Colors,
     now: std::time::Instant,
+    scale: Scale,
 ) -> Image {
     let frame = &motion.frame;
-    let w = 24 + frame.faces.iter().map(|f| width(*f) + 12).sum::<i32>();
+    let w = row_width(motion);
     let mut canvas = Canvas {
-        pixels: vec![0; w as usize * 96],
-        w,
+        scale,
+        pixels: vec![0; (scale.px(w) * scale.px(96)) as usize],
+        w: scale.px(w),
     };
     canvas.solid([0, 0, w, 96, 18], 0xc0353535);
     canvas.solid([2, 2, w - 4, 92, 16], 0xbf151515);
@@ -280,6 +326,7 @@ pub fn draw(
         }
     }
     Image {
+        scale,
         width: w,
         height: 96,
         bytes,
@@ -293,8 +340,51 @@ mod tests {
     use crate::theme::Palette;
     use std::time::{Duration, Instant};
     #[test]
+    fn fractional_raster_preserves_logical_geometry() -> Result<()> {
+        let font = font()?;
+        let now = Instant::now();
+        let mut rows: Vec<_> = (0..3)
+            .map(|_| {
+                Motion::begin(
+                    Frame::preview(vec![Face::Ctrl, Face::Shift, Face::Mouse(2)]),
+                    None,
+                    now,
+                    1500,
+                )
+            })
+            .collect();
+        for (units, w, h) in [
+            (120, 270, 312),
+            (150, 338, 390),
+            (180, 405, 468),
+            (210, 473, 546),
+            (240, 540, 624),
+        ] {
+            let image = compose(
+                &mut rows,
+                Scale::new(units),
+                Position::BottomRight,
+                &font,
+                &Layout::preview(),
+                Colors(Palette::Aurora.values()),
+                now + Duration::from_millis(150),
+            );
+            assert_eq!((image.width, image.height), (270, 312));
+            assert_eq!(image.bytes.len(), w * h * 4);
+            assert_eq!(image.bytes[..4], [0; 4]);
+            assert!(image
+                .bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| *p == 0xff10131bu32.to_ne_bytes()));
+        }
+        Ok(())
+    }
+    #[test]
     fn newest_row_is_nearest_the_selected_edge() {
         let row = |width, value| Image {
+            scale: Scale::default(),
             width,
             height: 96,
             bytes: vec![value; width as usize * 96 * 4],
@@ -332,6 +422,7 @@ mod tests {
                 &layout,
                 Colors(palette.values()),
                 start + Duration::from_millis(60),
+                Scale::default(),
             );
             assert_eq!((image.width, image.height), (432, 96));
             assert_eq!(image.bytes.len(), 432 * 96 * 4);
@@ -361,6 +452,7 @@ mod tests {
                 &layout,
                 Colors(Palette::Monochrome.values()),
                 start + Duration::from_millis(150),
+                Scale::default(),
             );
             let ink: Vec<_> = image
                 .bytes
