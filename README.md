@@ -149,7 +149,7 @@ The [PKGBUILD](packaging/PKGBUILD) checks a local snapshot of the tested source.
 
 ```sh
 mkdir -p target/arch
-git archive --format=tar --prefix=hud-visualizer-0.0.0/ cb5544a179b112f04ef7a9aa887a4b6dcd97681b Cargo.toml Cargo.lock config/default.toml src tests > target/arch/hud-visualizer-0.0.0.tar
+git archive --format=tar --prefix=hud-visualizer-0.0.0/ f750517ea1c66cc735603812463d7c7bfffa7bee Cargo.toml Cargo.lock config/default.toml src tests > target/arch/hud-visualizer-0.0.0.tar
 cp packaging/PKGBUILD target/arch/
 cd target/arch
 makepkg

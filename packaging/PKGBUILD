@@ -1,12 +1,12 @@
 pkgname=hud-visualizer
 pkgver=0.0.0
-pkgrel=1
-pkgdesc='Keyboard and mouse activity overlay for Hyprland'
+pkgrel=2
+pkgdesc='Keyboard, mouse and cursor overlay for Hyprland'
 arch=('x86_64')
 depends=('glibc' 'gcc-libs' 'libxkbcommon' 'xkeyboard-config' 'ttf-dejavu')
 makedepends=('cargo')
 source=("$pkgname-$pkgver.tar")
-sha256sums=('7e0592c00ed60599c3d91c3d95c76155414becbbc1e186b696898e06758d82d2')
+sha256sums=('d7c1215ab15b5bf571b0dca0408171050023d4d88dd73877dd26f9b28c7ce3d0')
 
 build() {
     cd "$pkgname-$pkgver"
