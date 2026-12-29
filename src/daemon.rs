@@ -454,6 +454,12 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         }
         if cursor.dispatch(&ready[cursor_start..device_start]).is_err() {
             cursor.disable();
+            if !mouse {
+                activity::retain_keyboards(&mut devices, kb, &mut activity);
+                panel.clear();
+                history.clear();
+                continue;
+            }
         }
         let mut clear = false;
         let mut push = |frame: Frame| {
@@ -573,6 +579,10 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                     Ok(events) => {
                         let mut verified = false;
                         for event in events {
+                            if activity::lost_sync(event) {
+                                reset = true;
+                                break;
+                            }
                             if !verified && activity::needs_check(event) {
                                 if let Some(m) = &monitor {
                                     if m.access(&cfg.privacy) != Access::Allowed {
@@ -625,6 +635,11 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         }
         if draw_cursor && cursor.draw(now).is_err() {
             cursor.disable();
+            if !mouse {
+                activity::retain_keyboards(&mut devices, kb, &mut activity);
+                panel.clear();
+                history.clear();
+            }
             if let Some((_, message)) = &mut reply {
                 *message = "error: cursor unavailable".into();
             }

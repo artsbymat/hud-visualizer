@@ -30,7 +30,7 @@ Preview uses synthetic input and a US layout. Only one daemon runs per runtime d
 
 Stop the preview daemon before starting `hudv daemon --activity`. This reads input devices across applications. Use it only in a trusted, unlocked session. Pause before entering secrets. There is no password-field detection. Lock transitions and device revocation still need live testing. A session monitor disconnect stops the daemon.
 
-Run as the desktop user. Use existing active-session permissions where available. If device access is missing, ask the administrator to grant read access only to approved event nodes for the active session. Avoid permanent input group access. Stop the daemon before revocation to close existing descriptors. Remove any added ACL entries or device rules and verify the original access settings before restarting. The program does not change permissions on devices.
+Run as the desktop user. The daemon filters event nodes using Linux sysfs key capabilities before opening devices read-only. A lost synchronization report clears transient state and reopens eligible devices. Use existing active-session permissions where available. If device access is missing, ask the administrator to grant read access only to approved event nodes for the active session. Avoid permanent input group access. Stop the daemon before revocation to close existing descriptors. Remove any added ACL entries or device rules and verify the original access settings before restarting. The program does not change permissions on devices.
 
 Example Hyprland bindings for configurations using hyprlang and a PATH containing `hudv` follow.
 

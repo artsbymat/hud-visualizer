@@ -3,8 +3,8 @@ use crate::{
     Result,
 };
 use evdev::{
-    Device, EventSummary as E, InputEvent, KeyCode as K, LedCode, RelativeAxisCode as R,
-    SynchronizationCode as S,
+    raw_stream::RawDevice as Device, EventSummary as E, InputEvent, KeyCode as K, LedCode,
+    RelativeAxisCode as R, SynchronizationCode as S,
 };
 use std::{fs, io};
 
@@ -340,6 +340,43 @@ impl Activity {
         self.refresh()
     }
 }
+pub fn lost_sync(event: InputEvent) -> bool {
+    matches!(
+        event.destructure(),
+        E::Synchronization(_, S::SYN_DROPPED, _)
+    )
+}
+
+fn capability(bits: &str, key: K) -> bool {
+    let bit = usize::from(key.0);
+    let width = usize::BITS as usize;
+    bits.split_whitespace()
+        .rev()
+        .nth(bit / width)
+        .and_then(|word| usize::from_str_radix(word, 16).ok())
+        .is_some_and(|word| word & (1 << (bit % width)) != 0)
+}
+
+fn open_device(path: &std::path::Path) -> io::Result<Device> {
+    use rustix::fs::OFlags;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags((OFlags::NONBLOCK | OFlags::NOFOLLOW).bits() as i32)
+        .open(path)?;
+    Device::try_from(file)
+}
+
+pub fn retain_keyboards(devices: &mut Vec<Device>, keyboard: bool, activity: &mut Activity) {
+    devices.retain(|d| {
+        keyboard
+            && d.supported_keys()
+                .is_some_and(|keys| keys.contains(K::KEY_A))
+    });
+    activity.reset(devices.len());
+    activity.sync_caps(devices);
+}
+
 pub fn devices(keyboard: bool, mouse: bool, cursor_clicks: bool) -> Result<Vec<Device>> {
     let mut out = vec![];
     let mut found = [false; 2];
@@ -348,7 +385,18 @@ pub fn devices(keyboard: bool, mouse: bool, cursor_clicks: bool) -> Result<Vec<D
         if !entry.file_name().as_encoded_bytes().starts_with(b"event") {
             continue;
         }
-        let device = match crate::input::open(&entry.path()) {
+        let caps = std::path::Path::new("/sys/class/input")
+            .join(entry.file_name())
+            .join("device/capabilities/key");
+        let Ok(bits) = fs::read_to_string(caps) else {
+            continue;
+        };
+        if !(keyboard && capability(&bits, K::KEY_A)
+            || (mouse || cursor_clicks) && capability(&bits, K::BTN_LEFT))
+        {
+            continue;
+        }
+        let device = match open_device(&entry.path()) {
             Ok(d) => d,
             Err(e)
                 if matches!(
@@ -595,5 +643,50 @@ mod tests {
         assert_eq!(send(0, 0, 0), Some(vec![Face::Ctrl, Face::Scroll("Up")]));
         send(2, 6, -1);
         assert_eq!(send(0, 0, 0), Some(vec![Face::Ctrl, Face::Scroll("Left")]));
+    }
+}
+
+#[test]
+fn device_capability_words_and_sync_loss() {
+    assert!(capability("0 40000000", K::KEY_A));
+    assert!(!capability("0 40000000", K::BTN_LEFT));
+    let pointer = format!("10000{}", " 0".repeat(272 / usize::BITS as usize));
+    assert!(capability(&pointer, K::BTN_LEFT));
+    assert!(!capability(&pointer, K::KEY_A));
+    assert!(lost_sync(InputEvent::new(0, 3, 0)));
+    assert!(!lost_sync(InputEvent::new(0, 0, 0)));
+}
+
+#[test]
+fn workspace_digits_survive_hidden_mouse_events() {
+    let mut a = Activity {
+        layout: Layout::preview(),
+        ..Default::default()
+    };
+    a.reset(2);
+    a.feed(0, InputEvent::new(1, 125, 1), true, false);
+    for code in 2..=11 {
+        let frame = a.feed(1, InputEvent::new(1, code, 1), true, false).unwrap();
+        assert_eq!(frame.faces, [Face::Super, Face::Key(code)]);
+        assert_eq!(
+            a.layout.legends(code, None).0,
+            ((code - 1) % 10).to_string()
+        );
+        for (kind, key, value) in [
+            (1, 272, 1),
+            (1, 272, 0),
+            (2, 8, 1),
+            (2, 12, 120),
+            (2, 6, 1),
+            (2, 11, 120),
+            (0, 0, 0),
+        ] {
+            assert_eq!(
+                a.feed(1, InputEvent::new(kind, key, value), true, false),
+                None
+            );
+        }
+        assert_eq!(a.frame, frame);
+        a.feed(1, InputEvent::new(1, code, 0), true, false);
     }
 }
