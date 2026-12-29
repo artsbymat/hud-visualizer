@@ -159,6 +159,23 @@ impl Layout {
             15 => return ("Tab".into(), None),
             28 | 96 => return ("Enter".into(), None),
             57 => return ("Space".into(), None),
+            58 => return ("Caps".into(), None),
+            69 => return ("Num".into(), None),
+            70 => return ("Scroll".into(), None),
+            55 => return ("KP *".into(), None),
+            98 => return ("KP /".into(), None),
+            71..=83 => {
+                let key = [
+                    "7", "8", "9", "-", "4", "5", "6", "+", "1", "2", "3", "0", ".",
+                ][(code - 71) as usize];
+                return (format!("KP {key}"), None);
+            }
+            102 => return ("Home".into(), None),
+            104 => return ("PgUp".into(), None),
+            107 => return ("End".into(), None),
+            109 => return ("PgDn".into(), None),
+            110 => return ("Ins".into(), None),
+            183..=194 => return (format!("F{}", code - 170), None),
             59..=68 => return (format!("F{}", code - 58), None),
             87 | 88 => return (format!("F{}", code - 76), None),
             103 | 105 | 106 | 108 => {

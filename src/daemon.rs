@@ -309,6 +309,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             devices.clear();
             activity.reset(0);
             activity.mode = cfg.keyboard.mode;
+            activity.allow_plain_keys = cfg.privacy.allow_plain_keys;
             activity.layout.labels = cfg.keyboard.labels;
             denied = false;
             if let Some(m) = &monitor {

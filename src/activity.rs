@@ -63,15 +63,17 @@ impl Mode {
             limit
         }
     }
-    fn standalone(self, code: u16) -> bool {
+    fn standalone(self, code: u16, allow_plain_keys: bool) -> bool {
         !matches!(self, Self::Shortcut)
-            && matches!(code, 1 | 59..=68 | 87 | 88 | 103 | 105 | 106 | 108 | 111)
+            && (allow_plain_keys
+                || matches!(code, 1 | 59..=68 | 87 | 88 | 103 | 105 | 106 | 108 | 111))
     }
 }
 
 #[derive(Default)]
 pub struct Activity {
     pub mode: Mode,
+    pub allow_plain_keys: bool,
     states: Vec<State>,
     pub layout: Layout,
     frame: Frame,
@@ -168,7 +170,7 @@ impl Activity {
                         }
                         Face::Mouse(index)
                     } else if keyboard
-                        && matches!(k.0,1..=28|30..=41|43..=53|57|59..=68|86..=88|96|103|105|106|108|111)
+                        && matches!(k.0, 1..=28 | 30..=41 | 43..=53 | 55 | 57..=83 | 86..=88 | 96 | 98 | 102..=111 | 183..=194)
                     {
                         Face::Key(k.0)
                     } else {
@@ -188,7 +190,7 @@ impl Activity {
                             .states
                             .iter()
                             .any(|d| d.mods.iter().any(|(_, m)| *m == Modifier::Level))
-                            || !(self.mode.standalone(k.0)
+                            || !(self.mode.standalone(k.0, self.allow_plain_keys)
                                 || self.held(Face::Ctrl)
                                 || self.held(Face::Super)
                                 || self.held(Face::Alt)))
@@ -332,7 +334,42 @@ mod tests {
         InputEvent::new(t, c, v)
     }
     #[test]
-    fn standalone_keys_never_enable_typing() {
+    fn plain_keys_require_permission_and_a_non_shortcut_mode() {
+        for mode in [Mode::Shortcut, Mode::Keyboard, Mode::History] {
+            let mut a = Activity {
+                mode,
+                allow_plain_keys: true,
+                layout: Layout::preview(),
+                ..Default::default()
+            };
+            a.reset(1);
+            for code in [30, 2, 39, 57, 14, 15, 28, 58, 79, 102, 109, 194] {
+                let press = a.feed(0, event(1, code, 1), true, false);
+                if matches!(mode, Mode::Shortcut) {
+                    assert!(press.is_none());
+                } else {
+                    assert_eq!(press.unwrap().pressed, [Face::Key(code)]);
+                    assert_eq!(
+                        a.feed(0, event(1, code, 2), true, false).unwrap().repeats,
+                        2
+                    );
+                    assert!(a
+                        .feed(0, event(1, code, 0), true, false)
+                        .unwrap()
+                        .pressed
+                        .is_empty());
+                }
+            }
+            a.feed(0, event(1, 100, 1), true, false);
+            assert!(a.feed(0, event(1, 30, 1), true, false).is_none());
+            a.reset(1);
+            assert!(a.feed(0, event(1, 30, 1), false, true).is_none());
+            a.allow_plain_keys = false;
+            assert!(a.feed(0, event(1, 30, 1), true, true).is_none());
+        }
+    }
+    #[test]
+    fn default_modes_suppress_typing() {
         for mode in [Mode::Shortcut, Mode::Keyboard, Mode::History] {
             let mut a = Activity {
                 mode,

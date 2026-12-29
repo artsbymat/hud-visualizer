@@ -16,6 +16,8 @@ use std::{
 #[serde(deny_unknown_fields)]
 pub struct Privacy {
     #[serde(default)]
+    pub allow_plain_keys: bool,
+    #[serde(default)]
     pub excluded_apps: Vec<String>,
 }
 impl Privacy {
@@ -222,7 +224,8 @@ mod tests {
     fn reject_ambiguous_exclusions() {
         for app in ["", " hidden", "hidden ", "a\nb"] {
             assert!(Privacy {
-                excluded_apps: vec![app.into()]
+                excluded_apps: vec![app.into()],
+                ..Default::default()
             }
             .validate()
             .is_err());
@@ -295,6 +298,7 @@ mod tests {
         };
         let privacy = Privacy {
             excluded_apps: vec!["hidden".into()],
+            ..Default::default()
         };
         for expected in [
             Access::Locked,

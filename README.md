@@ -53,12 +53,15 @@ Copy [config/default.toml](config/default.toml) to `$XDG_CONFIG_HOME/hud-visuali
 | hud.monitor | active, all or a Hyprland output name. A missing name falls back to the focused output. Without monitor metadata the compositor chooses a single output. |
 | hud.margin_x, hud.margin_y | 0–4096 logical pixels |
 | keyboard.enabled, mouse.enabled | Independent booleans |
-| keyboard.mode | shortcut shows modifiers and shortcuts. keyboard adds standalone Escape, F1–F12, arrows and Delete in a single row. history adds those keys with multiple rows. Ordinary typing stays hidden in all modes. |
+| keyboard.mode | shortcut shows modifiers and shortcuts. keyboard adds standalone Escape, F1–F12, arrows and Delete in a single row. history adds those keys with multiple rows. Ordinary typing stays hidden by default. |
 | keyboard.labels | hybrid, text or symbol |
 | keyboard.history_rows | 1–3, newest nearest the anchor |
 | animation.display_duration | 100–10000 milliseconds after release |
+| privacy.allow_plain_keys | Defaults to false. Set to true with keyboard.mode set to `keyboard` or `history` to show letters, digits, punctuation, editing and keypad keys. Shortcut mode always filters plain typing. AltGr combinations remain suppressed. |
 | privacy.excluded_apps | Array of exact, case-sensitive Hyprland classes. Unknown focus suppresses capture when exclusions are configured. |
 | theme.name | aurora, monochrome, midnight, frost or the name of a file under `themes/` beside the config, without its .toml suffix |
+
+**Showing ordinary keys can expose passwords and private messages in recordings.** Pause before entering sensitive text. Set `allow_plain_keys` back to false to restore filtering.
 
 For a custom theme, save the following as `themes/ocean.toml` and select `ocean`. The optional `[theme.colors]` table in the main config overrides file colors. Roles are primary, secondary, positive, accent, danger, info, neutral and muted.
 
