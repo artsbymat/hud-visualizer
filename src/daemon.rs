@@ -1,6 +1,7 @@
 use crate::{
     activity::{self, Activity, Face},
     render,
+    session::{self, Access, Monitor, Privacy},
     surface::Halo,
     Result,
 };
@@ -49,6 +50,8 @@ struct Settings {
     keyboard: Module,
     mouse: Module,
     animation: Animation,
+    #[serde(default)]
+    privacy: Privacy,
 }
 fn config_dir() -> Result<PathBuf> {
     let base = env::var_os("XDG_CONFIG_HOME")
@@ -75,6 +78,7 @@ fn load() -> Result<Settings> {
     if cfg.version != 1 || !(100..=10000).contains(&cfg.animation.display_duration) {
         return Err("invalid version or duration".into());
     }
+    cfg.privacy.validate()?;
     Ok(cfg)
 }
 #[derive(Default)]
@@ -221,6 +225,15 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             Watch::CREATE | Watch::DELETE | Watch::ATTRIB | Watch::MOVED_TO | Watch::MOVED_FROM,
         )?;
     }
+    let mut monitor = if live {
+        Some(
+            Monitor::connect(&changes)
+                .map_err(|_| "session monitor unavailable, capture disabled")?,
+        )
+    } else {
+        None
+    };
+    let mut access = Access::Preview;
     let mut reload_at = None;
     let mut cfg = load()?;
     if let Ok(meta) = path.symlink_metadata() {
@@ -249,7 +262,10 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             devices.clear();
             activity.states.clear();
             denied = false;
-            if live && (kb || mouse) {
+            if let Some(m) = &monitor {
+                access = m.access(&cfg.privacy);
+            }
+            if access == Access::Allowed && (kb || mouse) {
                 match activity::devices(kb, mouse) {
                     Ok(found) => devices = found,
                     Err(_) => {
@@ -265,6 +281,10 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             PollFd::new(&listener, PollFlags::IN),
             PollFd::new(&changes, PollFlags::IN),
         ];
+        if let Some(m) = &monitor {
+            fds.push(PollFd::new(&m.events, PollFlags::IN));
+        }
+        let device_start = fds.len();
         fds.extend(devices.iter().map(|d| PollFd::new(d, PollFlags::IN)));
         let timeout = expires
             .into_iter()
@@ -277,11 +297,25 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             panel = None;
             expires = None;
         }
+        if live && !fds[2].revents().is_empty() {
+            drop(fds);
+            let m = monitor.as_mut().ok_or("session monitor unavailable")?;
+            if m.drain()? {
+                reset = true;
+            }
+            continue;
+        }
         if !fds[1].revents().is_empty() {
             let mut bytes = [std::mem::MaybeUninit::uninit(); 4096];
             let mut events = inotify::Reader::new(&changes, &mut bytes);
             loop {
                 match events.next() {
+                    Ok(event) if monitor.as_ref().is_some_and(|m| m.watch == event.wd()) => {
+                        let name = event.file_name().ok_or("session monitor lost")?;
+                        if monitor.as_ref().is_some_and(|m| m.changed(name)) {
+                            reset = true
+                        }
+                    }
                     Ok(event) if event.wd() == settings_watch => {
                         if event.file_name() == Some(c"config.toml") {
                             reload_at = Some(Instant::now() + Duration::from_millis(80));
@@ -331,7 +365,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                     reset = false;
                     format!(
                         "paused={} profile={:?} keyboard={kb} mouse={mouse} capture={} visible={} \
-                         cursor=blocked lock_monitor=unavailable input_unavailable={denied} reload_error={failed}",
+                         cursor=blocked session={access:?} input_unavailable={denied} reload_error={failed}",
                         controls.paused,
                         controls.profile.unwrap_or(cfg.profile),
                         live && !devices.is_empty(),
@@ -354,6 +388,10 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                         "error: invalid configuration, previous settings retained".into()
                     }
                 },
+                "v1 preview" if !access.allows_display() => {
+                    reset = false;
+                    "error: session suppressed".into()
+                }
                 "v1 preview" => {
                     reset = false;
                     show = Some(match (kb, mouse) {
@@ -380,9 +418,12 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             }
             reply = Some((stream, message));
         } else {
-            let ready: Vec<_> = fds.iter().skip(2).map(|f| f.revents()).collect();
+            let ready: Vec<_> = fds.iter().skip(device_start).map(|f| f.revents()).collect();
             drop(fds);
             for (index, d) in devices.iter_mut().enumerate() {
+                if reset {
+                    break;
+                }
                 if ready[index].is_empty() {
                     continue;
                 }
@@ -392,7 +433,17 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                 }
                 match d.fetch_events() {
                     Ok(events) => {
+                        let mut verified = false;
                         for event in events {
+                            if !verified && activity::needs_check(event) {
+                                if let Some(m) = &monitor {
+                                    if m.access(&cfg.privacy) != Access::Allowed {
+                                        reset = true;
+                                        break;
+                                    }
+                                }
+                                verified = true;
+                            }
                             if let Some(faces) = activity.feed(index, event, kb, mouse) {
                                 show = Some(faces)
                             }
@@ -411,6 +462,15 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             }
         }
         if let Some(faces) = show {
+            if let Some(m) = &mut monitor {
+                if m.drain()? || m.access(&cfg.privacy) != Access::Allowed {
+                    if let Some((mut stream, _)) = reply {
+                        let _ = stream.write_all(b"error: session changed");
+                    }
+                    reset = true;
+                    continue;
+                }
+            }
             if faces.is_empty() {
                 panel = None;
                 expires = None;
@@ -457,12 +517,15 @@ pub fn run(args: &[String]) -> Result<()> {
 hudv status | pause | resume | preview | reload | stop
 hudv toggle [keyboard|mouse]
 hudv profile tutorial|presentation|minimal
-hudv protocols | hotplug | idle|load|follow [seconds]
+hudv session | protocols | hotplug | idle|load|follow [seconds]
 
 --activity reads evdev until stopped. Follow reads pointer input.
-No lock monitoring. Use capture only on an unlocked test desktop."
+Activity requires an active Hyprland session. Pause before sensitive input."
         );
         return Ok(());
+    }
+    if command == "session" {
+        return session::probe(&load()?.privacy);
     }
     if command == "protocols" {
         return crate::surface::protocols();

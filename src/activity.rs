@@ -55,6 +55,17 @@ const BUTTONS: [K; 5] = [
     K::BTN_EXTRA,
 ];
 
+pub fn needs_check(event: InputEvent) -> bool {
+    matches!(
+        event.destructure(),
+        E::Key(..)
+            | E::RelativeAxis(
+                _,
+                R::REL_WHEEL | R::REL_HWHEEL | R::REL_WHEEL_HI_RES | R::REL_HWHEEL_HI_RES,
+                _
+            )
+    )
+}
 impl Activity {
     pub fn feed(
         &mut self,

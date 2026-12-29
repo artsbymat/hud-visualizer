@@ -2,6 +2,7 @@ mod activity;
 mod daemon;
 mod input;
 mod render;
+mod session;
 mod surface;
 use std::{
     env,

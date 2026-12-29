@@ -9,3 +9,6 @@ enabled = true
 
 [animation]
 display_duration = 1500
+
+[privacy]
+excluded_apps = []
