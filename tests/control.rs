@@ -57,11 +57,43 @@ fn control_lifecycle() {
     fs::write(&cfg, "version = 2").unwrap();
     assert!(!s.request("daemon").status.success());
     let defaults = include_str!("../config/default.toml");
+    assert_eq!(s.ok("config default"), defaults);
+    assert_eq!(s.ok("config path").trim(), cfg.to_str().unwrap());
+    fs::write(&cfg, defaults.replace("always", "private-invalid-value")).unwrap();
+    let bad = s.request("config check");
+    let error = String::from_utf8(bad.stderr).unwrap();
+    assert!(
+        !bad.status.success()
+            && error.contains("line")
+            && error.contains("column")
+            && error.contains("cursor.visibility")
+            && !error.contains("private-invalid-value")
+    );
+    fs::write(
+        &cfg,
+        defaults
+            .replace("excluded_apps = []", "excluded_apps = ['private-app']")
+            .replace("active", "private-output"),
+    )
+    .unwrap();
+    s.ok("config check");
+    let summary = s.ok("config show");
+    assert!(summary.contains("excluded_app_count") && !summary.contains("private-"));
     fs::write(&cfg, defaults).unwrap();
     s.start();
     assert_eq!(dir.metadata().unwrap().mode() & 0o777, 0o700);
     assert_eq!(socket.metadata().unwrap().mode() & 0o777, 0o600);
     assert!(s.ok("daemon").contains("already running"));
+    assert!(s.ok("cursor status").contains("cursor=off"));
+    assert!(!s.request("cursor on").status.success());
+    s.ok("keyboard off");
+    s.ok("mouse off");
+    assert!(s.ok("status").contains("keyboard=false mouse=false"));
+    s.ok("keyboard on");
+    s.ok("mouse on");
+    s.ok("stop");
+    assert!(s.child.take().unwrap().wait().unwrap().success());
+    s.start();
     assert!(s.ok("status").contains("capture=false"));
     assert!(s.ok("status").contains("cursor=off"));
     assert!(!s.request("preview cursor unknown").status.success());

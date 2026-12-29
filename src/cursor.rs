@@ -20,7 +20,7 @@ use visibility::{Visibility, VisibilityState};
 const LIFE: Duration = Duration::from_millis(350);
 const TINT: Duration = Duration::from_millis(150);
 const LIMIT: usize = 4;
-#[derive(Clone, Copy, Default, serde::Deserialize)]
+#[derive(Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Shape {
     #[default]
@@ -39,7 +39,7 @@ impl Shape {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, serde::Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Effect {
     #[default]
@@ -49,7 +49,7 @@ enum Effect {
     None,
 }
 
-#[derive(Clone, Default, serde::Deserialize)]
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct ButtonColors {
     left: Option<String>,
@@ -59,7 +59,7 @@ struct ButtonColors {
     forward: Option<String>,
 }
 
-#[derive(Clone, serde::Deserialize)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub enabled: bool,
@@ -143,7 +143,7 @@ impl Settings {
             || !(1..=12.min(self.size / 4)).contains(&self.thickness)
             || !(0.0..=1.).contains(&self.opacity)
         {
-            return Err("invalid cursor geometry or opacity".into());
+            return Err("cursor.size must be even (24..240), cursor.thickness 1..12 and at most size/4, cursor.opacity 0..1".into());
         }
         if !(1..=5000).contains(&self.effect_duration) {
             return Err("cursor.effect_duration must be 1..5000 ms".into());
@@ -160,6 +160,7 @@ impl Settings {
         if !(1.0..=2.).contains(&self.ripple_expansion) {
             return Err("cursor.ripple_expansion must be 1..2".into());
         }
+        self.hold.get_or_insert(self.ripples);
         self.idle = colors
             .resolve_color(&self.color)
             .map_err(|_| "invalid cursor.color")?;

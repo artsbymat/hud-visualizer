@@ -54,7 +54,7 @@ impl Frame {
             .then(|| now + std::time::Duration::from_millis(ms))
     }
 }
-#[derive(Default, Clone, Copy, serde::Deserialize)]
+#[derive(Default, Clone, Copy, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     #[default]

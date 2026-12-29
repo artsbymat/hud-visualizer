@@ -1,13 +1,12 @@
 use crate::{
     activity::{self, Activity, Face, Frame},
+    config::{self, config_dir, load, Profile, Settings},
     cursor::{self, Cursor},
     history::History,
     layout::Layout,
     panels::Panels,
-    position::Hud,
     render,
-    session::{self, Access, Monitor, Privacy},
-    theme::{Colors, Theme},
+    session::{self, Access, Monitor},
     Result,
 };
 use rustix::{
@@ -16,7 +15,6 @@ use rustix::{
     net::sockopt::socket_peercred,
     process::getuid,
 };
-use serde::Deserialize;
 use std::{
     env,
     fs::{self, DirBuilder, File, Permissions},
@@ -30,100 +28,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Profile {
-    Tutorial,
-    Presentation,
-    Minimal,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Keyboard {
-    #[serde(default)]
-    mode: activity::Mode,
-    #[serde(default)]
-    labels: crate::layout::Labels,
-    #[serde(default = "keyboard_enabled")]
-    enabled: bool,
-    #[serde(default = "default_rows")]
-    history_rows: usize,
-}
-fn keyboard_enabled() -> bool {
-    true
-}
-fn default_rows() -> usize {
-    3
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Module {
-    enabled: bool,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Animation {
-    display_duration: u64,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Settings {
-    version: u8,
-    profile: Profile,
-    keyboard: Keyboard,
-    mouse: Module,
-    #[serde(default)]
-    cursor: cursor::Settings,
-    animation: Animation,
-    #[serde(default)]
-    privacy: Privacy,
-    #[serde(default)]
-    theme: Theme,
-    #[serde(skip)]
-    colors: Colors,
-    #[serde(default)]
-    hud: Hud,
-}
-fn config_dir() -> Result<PathBuf> {
-    let base = env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .ok_or("missing config directory")?;
-    Ok(base.join("hud-visualizer"))
-}
-fn load() -> Result<Settings> {
-    let mut text = String::new();
-    match File::open(config_dir()?.join("config.toml")) {
-        Ok(file) => {
-            file.take(65537).read_to_string(&mut text)?;
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            text.push_str(include_str!("../config/default.toml"))
-        }
-        Err(e) => return Err(e.into()),
-    }
-    if text.len() > 65536 {
-        return Err("configuration too large".into());
-    }
-    let mut cfg: Settings = toml::from_str(&text).map_err(|_| "invalid configuration")?;
-    if cfg.version != 1 || !(100..=10000).contains(&cfg.animation.display_duration) {
-        return Err("invalid version or duration".into());
-    }
-    if !(1..=3).contains(&cfg.keyboard.history_rows)
-        || cfg.hud.monitor.is_empty()
-        || cfg.hud.monitor.len() > 128
-        || cfg.hud.monitor == "cursor"
-        || cfg.hud.monitor.chars().any(char::is_whitespace)
-        || cfg.hud.margin_x > 4096
-        || cfg.hud.margin_y > 4096
-    {
-        return Err("invalid HUD geometry".into());
-    }
-    cfg.colors = cfg.theme.resolve(&config_dir()?)?;
-    cfg.cursor.validate(cfg.colors)?;
-    cfg.privacy.validate()?;
-    Ok(cfg)
-}
 #[derive(Default)]
 struct Controls {
     paused: bool,
@@ -145,6 +49,14 @@ impl Controls {
             }
             "v1 toggle" => {
                 self.paused = !self.paused;
+                "ok"
+            }
+            "v1 keyboard on" | "v1 keyboard off" => {
+                self.keyboard = Some(command.ends_with(" on"));
+                "ok"
+            }
+            "v1 mouse on" | "v1 mouse off" => {
+                self.mouse = Some(command.ends_with(" on"));
                 "ok"
             }
             "v1 toggle keyboard" | "v1 toggle mouse" => {
@@ -491,8 +403,22 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                         activity.layout.mapped()
                     )
                 }
-                "v1 toggle cursor" if live => {
-                    controls.cursor = Some(!controls.cursor_enabled(&cfg));
+                "v1 cursor status" => {
+                    reset = false;
+                    format!(
+                        "cursor={} enabled={}",
+                        cursor.status(),
+                        controls.cursor_enabled(&cfg)
+                    )
+                }
+                "v1 toggle cursor" | "v1 cursor toggle" | "v1 cursor on" | "v1 cursor off"
+                    if live =>
+                {
+                    controls.cursor = Some(match command.as_str() {
+                        "v1 cursor on" => true,
+                        "v1 cursor off" => false,
+                        _ => !controls.cursor_enabled(&cfg),
+                    });
                     "ok".into()
                 }
                 "v1 stop" => {
@@ -681,12 +607,21 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
     Ok(())
 }
 pub fn run(args: &[String]) -> Result<()> {
+    if let [name, action] = args {
+        if name == "config" {
+            return config::command(action);
+        }
+    }
     let command = args.join(" ");
     if matches!(command.as_str(), "--help" | "-h") {
         println!(
             "hudv [daemon [--activity]]
 hudv status | pause | resume | preview [history] | reload | stop
 hudv toggle [keyboard|mouse|cursor]
+hudv config check|path|default|show
+hudv keyboard on|off
+hudv mouse on|off
+hudv cursor on|off|toggle|status
 hudv preview cursor [left|right|middle|back|forward|hold|drag|ripple|pulse|flash|none]
 hudv profile tutorial|presentation|minimal
 hudv benchmark <seconds> [cursor]

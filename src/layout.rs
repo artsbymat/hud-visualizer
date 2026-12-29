@@ -33,7 +33,7 @@ struct Keyboard {
     active_keymap: String,
 }
 
-#[derive(Default, Clone, Copy, Deserialize)]
+#[derive(Default, Clone, Copy, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Labels {
     Text,

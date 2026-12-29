@@ -44,6 +44,10 @@ The optional [user unit](packaging/hudv.service) starts preview only. Copy it to
 
 ## Configuration
 
+Use `hudv config path` to locate the file, `hudv config default` for the bundled TOML and `hudv config check` to validate it. A missing file uses the bundled defaults. `hudv config show` prints a JSON summary of the loaded file with defaults applied. It omits the theme, monitor name, application names and runtime overrides. These commands work without a daemon.
+
+Use `hudv keyboard on`, `hudv keyboard off`, `hudv mouse on` or `hudv mouse off` for explicit runtime overrides. `hudv cursor status` reports the configured switch and backend state. Only an activity daemon accepts `hudv cursor on`, `hudv cursor off` and `hudv cursor toggle`. Existing `hudv toggle` commands still work.
+
 Copy [config/default.toml](config/default.toml) to `$XDG_CONFIG_HOME/hud-visualizer/config.toml` or `~/.config/hud-visualizer/config.toml`. Saving or running `hudv reload` applies valid changes and clears transient activity. Invalid edits retain the previous settings. Runtime profile and toggle selections survive reloads.
 
 | Setting | Values |

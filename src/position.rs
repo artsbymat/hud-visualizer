@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
 
-#[derive(Default, Clone, Copy, Deserialize)]
+#[derive(Default, Clone, Copy, Deserialize, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Position {
     TopLeft,
@@ -15,9 +15,10 @@ pub enum Position {
     #[default]
     BottomRight,
 }
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Clone, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Hud {
+    #[serde(skip_serializing)]
     pub monitor: String,
     pub position: Position,
     pub margin_x: u16,

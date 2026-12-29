@@ -1,6 +1,6 @@
 use super::{Duration, Instant, Settings};
 
-#[derive(Clone, Copy, Default, PartialEq, serde::Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Visibility {
     #[default]
