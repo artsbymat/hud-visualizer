@@ -611,6 +611,7 @@ hudv status | pause | resume | preview [history] | reload | stop
 hudv toggle [keyboard|mouse]
 hudv profile tutorial|presentation|minimal
 hudv benchmark <seconds>
+hudv cursor-preview [seconds] (default 15, range 1..60)
 hudv cursor-probe <seconds> [--compare] (cursor metadata only, no images)
 hudv session | protocols | hotplug | idle|load|follow [seconds]
 
@@ -619,18 +620,26 @@ Activity requires an active Hyprland session. Pause before sensitive input."
         );
         return Ok(());
     }
-    if args.first().is_some_and(|a| a == "cursor-probe") {
-        let (duration, compare) = match args {
-            [_, duration] => (duration, false),
-            [_, duration, flag] if flag == "--compare" => (duration, true),
-            _ => return Err("usage: hudv cursor-probe <seconds> [--compare]".into()),
+    if let [name, rest @ ..] = args {
+        use crate::cursor_probe::Mode;
+        let cursor = match (name.as_str(), rest) {
+            ("cursor-preview", []) => Some((15, Mode::Preview)),
+            ("cursor-preview", [seconds]) => Some((seconds.parse()?, Mode::Preview)),
+            ("cursor-probe", [seconds]) => Some((seconds.parse()?, Mode::Probe)),
+            ("cursor-probe", [seconds, flag]) if flag == "--compare" => {
+                Some((seconds.parse()?, Mode::Compare))
+            }
+            ("cursor-preview" | "cursor-probe", _) => {
+                return Err(
+                    "usage: hudv cursor-preview [seconds] | cursor-probe <seconds> [--compare]"
+                        .into(),
+                )
+            }
+            _ => None,
         };
-        return crate::cursor_probe::run(
-            &load()?.privacy,
-            &config_dir()?,
-            duration.parse()?,
-            compare,
-        );
+        if let Some((duration, mode)) = cursor {
+            return crate::cursor_probe::run(&load()?.privacy, &config_dir()?, duration, mode);
+        }
     }
     if command == "session" {
         return session::probe(&load()?.privacy);

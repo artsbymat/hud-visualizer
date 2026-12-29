@@ -216,6 +216,42 @@ impl Halo {
         )?);
         Ok(halo)
     }
+    pub fn cursor(side: i32, bytes: &[u8]) -> Result<Self> {
+        let mut halo = Self::map((side, side), None, true, None)?;
+        halo.buffer = Some(Self::buffer(
+            &halo.shm,
+            &halo.queue.handle(),
+            side,
+            side,
+            bytes,
+        )?);
+        halo.allocations = 1;
+        Ok(halo)
+    }
+    pub fn move_cursor(&mut self, (x, y): Point, received: u64) -> Result<()> {
+        let half = self.logical.0 / 2;
+        self.layer
+            .set_margin(y.saturating_sub(half), 0, 0, x.saturating_sub(half));
+        let timing = Timing {
+            frame: timestamp(),
+            event: Some(received),
+        };
+        if let Some(presentation) = &self.presentation {
+            presentation.feedback(&self.surface, &self.queue.handle(), timing);
+        }
+        if self.deferred {
+            self.commit()?;
+            self.deferred = false;
+        } else {
+            // Layer margins are double-buffered. The original pixels stay attached.
+            self.surface.frame(&self.queue.handle(), ());
+            self.state.pending = true;
+            self.surface.commit();
+            self.flush()?;
+        }
+        self.state.feedback.commit(timing, timestamp());
+        Ok(())
+    }
     pub fn hud(
         size: (i32, i32),
         hud: &crate::position::Hud,
@@ -281,6 +317,8 @@ impl Halo {
             shell::Layer::Overlay,
             if hud.is_some() {
                 "hudv-activity"
+            } else if measure {
+                "hudv-cursor-preview"
             } else {
                 "hudv-phase0"
             }
@@ -325,7 +363,7 @@ impl Halo {
             bounds,
             deferred: true,
             writable_needed: false,
-            paced: hud.is_some(),
+            paced: hud.is_some() || measure,
             presentation,
             queue,
             state,
@@ -377,12 +415,15 @@ impl Halo {
         self.state.feedback.commit(stamp, timestamp());
         Ok(())
     }
-    pub fn report(&mut self) -> Result<()> {
+    pub fn awaiting_feedback(&self) -> bool {
+        self.presentation.is_some() && self.state.feedback.unresolved() != 0
+    }
+    pub fn report(&mut self, event_name: &str) -> Result<()> {
         self.queue.roundtrip(&mut self.state)?;
         if self.presentation.is_none() {
             println!("presentation_feedback=unavailable");
         }
-        self.state.feedback.report();
+        self.state.feedback.report(event_name);
         println!("buffer_allocations={}", self.allocations);
         Ok(())
     }

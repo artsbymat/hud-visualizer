@@ -70,14 +70,18 @@ impl Feedback {
             self.delays.push((shown - sent) / 1000);
         }
     }
-    pub fn report(&mut self) {
+    pub fn unresolved(&self) -> usize {
+        self.submitted
+            .saturating_sub(self.presented + self.discarded)
+    }
+    pub fn report(&mut self, event_name: &str) {
         let submitted = self.submitted;
         println!("peak_pending_feedback={}", self.peak_pending);
         println!(
             "submitted={submitted} presented={} discarded={} unresolved={}",
             self.presented,
             self.discarded,
-            submitted.saturating_sub(self.presented + self.discarded)
+            self.unresolved()
         );
         if let Some(first) = self.first.filter(|&first| first < self.last) {
             println!(
@@ -86,8 +90,8 @@ impl Feedback {
             );
         }
         distribution("frame_to_presentation", &mut self.delays);
-        distribution("synthetic_event_to_commit", &mut self.commits);
-        distribution("synthetic_event_to_presentation", &mut self.events);
+        distribution(&format!("{event_name}_to_commit"), &mut self.commits);
+        distribution(&format!("{event_name}_to_presentation"), &mut self.events);
     }
 }
 pub fn run(seconds: u64) -> Result<()> {
@@ -198,7 +202,7 @@ pub fn run(seconds: u64) -> Result<()> {
     );
     if let Some(mut surface) = panel {
         std::thread::sleep(Duration::from_millis(60));
-        surface.report()?;
+        surface.report("synthetic_event")?;
     }
     Ok(())
 }

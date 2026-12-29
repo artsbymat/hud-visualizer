@@ -1,4 +1,5 @@
 use crate::{
+    cursor_preview::Preview,
     session::{Access, Monitor, Privacy},
     Point, Result,
 };
@@ -36,6 +37,7 @@ struct Probe {
     leaves: usize,
     positions: usize,
     last: Option<Point>,
+    received: u64,
     first: Option<Point>,
     max_displacement: f64,
     first_change: Option<Instant>,
@@ -64,6 +66,7 @@ impl Probe {
                     self.first_change.get_or_insert_with(Instant::now);
                 }
                 self.max_displacement = self.max_displacement.max(distance(start, point));
+                self.received = crate::benchmark::timestamp();
                 self.last = Some(point);
                 self.positions += 1;
             }
@@ -215,7 +218,14 @@ fn connect(
     Ok((state, queue))
 }
 
-pub fn run(privacy: &Privacy, config: &Path, seconds: u64, compare: bool) -> Result<()> {
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    Probe,
+    Compare,
+    Preview,
+}
+
+pub fn run(privacy: &Privacy, config: &Path, seconds: u64, mode: Mode) -> Result<()> {
     if !(1..=60).contains(&seconds) {
         return Err("cursor probe duration must be 1..60 seconds".into());
     }
@@ -246,8 +256,14 @@ pub fn run(privacy: &Privacy, config: &Path, seconds: u64, compare: bool) -> Res
         let (x, y) = crate::position()?;
         Ok((x.saturating_sub(origin.0), y.saturating_sub(origin.1)))
     };
+    let mut preview = (mode == Mode::Preview).then(Preview::default);
+    if preview.is_some() && state.last.is_none() {
+        return Err("no cursor metadata; check cursorpos permission and compositor support".into());
+    }
+    let compare = mode == Mode::Compare;
     let initial = state
         .last
+        .filter(|_| preview.is_none())
         .map(|point| reference().map(|r| distance(point, r)))
         .transpose()?;
     let start = Instant::now();
@@ -257,16 +273,25 @@ pub fn run(privacy: &Privacy, config: &Path, seconds: u64, compare: bool) -> Res
     let end = start + Duration::from_secs(seconds);
     let mut comparisons = Comparisons::default();
     while Instant::now() < end {
+        if let Some(view) = &mut preview {
+            if state.last.is_some_and(|point| view.needs_commit(point)) {
+                state.verify(&mut monitor, privacy)?;
+            }
+            view.update(state.last, state.received)?;
+        }
         let Some(read) = queue.prepare_read() else {
             queue.dispatch_pending(&mut state)?;
             state.verify(&mut monitor, privacy)?;
             continue;
         };
-        let mut fds = [
+        let mut fds = vec![
             PollFd::new(&queue, PollFlags::IN),
             PollFd::new(&monitor.events, PollFlags::IN),
             PollFd::new(&changes, PollFlags::IN),
         ];
+        if let Some(halo) = preview.as_ref().and_then(|view| view.surface.as_ref()) {
+            fds.push(PollFd::new(halo, halo.interests()));
+        }
         let timeout = Timespec::try_from(end.saturating_duration_since(Instant::now()))?;
         if poll(&mut fds, Some(&timeout))? == 0 {
             break;
@@ -279,8 +304,14 @@ pub fn run(privacy: &Privacy, config: &Path, seconds: u64, compare: bool) -> Res
             return Err("cursor probe stopped: session or connection changed".into());
         }
         let display = fds[0].revents().contains(PollFlags::IN);
+        let layer_events = fds.get(3).map(PollFd::revents).filter(|f| !f.is_empty());
         if !fds[1].revents().is_empty() {
             state.verify(&mut monitor, privacy)?;
+        }
+        if let Some(flags) = layer_events {
+            if let Some(halo) = preview.as_mut().and_then(|view| view.surface.as_mut()) {
+                halo.dispatch(flags)?;
+            }
         }
         if display {
             let previous = state.last;
@@ -297,6 +328,24 @@ pub fn run(privacy: &Privacy, config: &Path, seconds: u64, compare: bool) -> Res
         }
     }
     state.verify(&mut monitor, privacy)?;
+    if let Some(view) = preview {
+        if let Some(mut halo) = view.surface {
+            let deadline = Instant::now() + Duration::from_millis(60);
+            while halo.awaiting_feedback() && Instant::now() < deadline {
+                let mut fds = [PollFd::new(&halo, halo.interests())];
+                let timeout =
+                    Timespec::try_from(deadline.saturating_duration_since(Instant::now()))?;
+                if poll(&mut fds, Some(&timeout))? == 0 {
+                    break;
+                }
+                let flags = fds[0].revents();
+                halo.dispatch(flags)?;
+            }
+            println!("positions={}", state.positions);
+            halo.report("metadata")?;
+        }
+        return Ok(());
+    }
     println!(
         "enters={} leaves={} positions={} max_displacement_px={:.2}",
         state.enters, state.leaves, state.positions, state.max_displacement
@@ -354,7 +403,7 @@ fn comparison_rate_is_bounded() -> Result<()> {
 fn invalid_durations_fail_before_connecting() {
     for seconds in [0, 61] {
         assert_eq!(
-            run(&Privacy::default(), Path::new("."), seconds, false)
+            run(&Privacy::default(), Path::new("."), seconds, Mode::Probe)
                 .unwrap_err()
                 .to_string(),
             "cursor probe duration must be 1..60 seconds"

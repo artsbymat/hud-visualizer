@@ -73,6 +73,22 @@ primary = "#67D4F1"
 info = "primary"
 ```
 
+## Cursor preview
+
+Run `hudv cursor-preview` for a 15-second Aurora ring or `hudv cursor-preview 30` for a longer test (1–60 seconds). Stop early with Ctrl+C. This standalone preview uses the same session and output checks as the diagnostic below. It leaves the system pointer visible, has an empty input region and does not open evdev. The ring is 120 logical pixels across with 24 pixels of glow padding on each side. The preview follows cursor-session positions and only submits changed positions.
+
+On Hyprland with Lua configuration, add this layer rule to prevent the compositor from animating the ring toward each new position. Reload Hyprland and start a new preview. Other layers keep their animation settings.
+
+```lua
+hl.layer_rule({
+    name = "hudv-cursor-preview",
+    match = { namespace = "^hudv-cursor-preview$" },
+    no_anim = true,
+})
+```
+
+The preview reports elapsed time from receiving the latest position metadata to local submission and, when available, compositor presentation. These measurements exclude physical input latency and do not measure the distance between the ring and the system pointer. Stationary intervals lower the average presentation rate.
+
 ## Cursor metadata diagnostic
 
 Run `hudv cursor-probe 10` in an eligible Hyprland session with one seat and one unrotated scale-1 output. The duration is 1–60 seconds. This independent foreground diagnostic ends at the deadline or on interruption. Stop it with Ctrl+C. Daemon controls such as pause apply only to the daemon.
