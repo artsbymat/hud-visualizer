@@ -18,13 +18,14 @@ use std::{
     collections::VecDeque,
     time::{Duration, Instant},
 };
-use visibility::{Visibility, VisibilityState};
+pub(crate) use visibility::Visibility;
+use visibility::VisibilityState;
 
 #[cfg(test)]
 const LIFE: Duration = Duration::from_millis(350);
 const TINT: Duration = Duration::from_millis(150);
 const LIMIT: usize = 4;
-#[derive(Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Copy, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Shape {
     #[default]
@@ -45,7 +46,7 @@ impl Shape {
 
 #[derive(Clone, Copy, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Effect {
+pub enum Effect {
     #[default]
     Ripple,
     Pulse,
@@ -68,7 +69,7 @@ struct ButtonColors {
 pub struct Settings {
     pub enabled: bool,
     pub ripples: bool,
-    visibility: Visibility,
+    pub visibility: Visibility,
     idle_timeout: u64,
     fade_duration: u64,
     pub shape: Shape,
@@ -79,7 +80,7 @@ pub struct Settings {
     color: String,
     #[serde(skip)]
     pub idle: u32,
-    effect: Effect,
+    pub effect: Effect,
     effect_duration: u64,
     hold: Option<bool>,
     pub hold_opacity: f32,
@@ -197,6 +198,43 @@ impl Settings {
             _ => 1.,
         };
         2 * ((self.size as f32 * expansion / 2.).ceil() as i32 + self.ripple_thickness + 2)
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct Overrides {
+    shape: Option<Shape>,
+    visibility: Option<Visibility>,
+    effect: Option<Effect>,
+}
+impl Overrides {
+    pub fn update(&mut self, command: &str) -> bool {
+        match command {
+            "v1 cursor shape circle" => self.shape = Some(Shape::Circle),
+            "v1 cursor shape squircle" => self.shape = Some(Shape::Squircle),
+            "v1 cursor shape rhombus" => self.shape = Some(Shape::Rhombus),
+            "v1 cursor visibility always" => self.visibility = Some(Visibility::Always),
+            "v1 cursor visibility movement" => self.visibility = Some(Visibility::Movement),
+            "v1 cursor visibility click" => self.visibility = Some(Visibility::Click),
+            "v1 cursor effect ripple" => self.effect = Some(Effect::Ripple),
+            "v1 cursor effect pulse" => self.effect = Some(Effect::Pulse),
+            "v1 cursor effect flash" => self.effect = Some(Effect::Flash),
+            "v1 cursor effect none" => self.effect = Some(Effect::None),
+            _ => return false,
+        }
+        true
+    }
+    pub fn apply(&self, settings: &mut Settings) {
+        if let Some(shape) = self.shape {
+            settings.shape = shape;
+        }
+        if let Some(visibility) = self.visibility {
+            settings.visibility = visibility;
+        }
+        if let Some(effect) = self.effect {
+            settings.ripples = effect != Effect::None;
+            settings.effect = effect;
+        }
     }
 }
 

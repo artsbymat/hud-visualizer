@@ -15,6 +15,7 @@ mod render;
 mod session;
 mod surface;
 mod theme;
+mod tray;
 use std::{
     env,
     io::{self, Read, Write},

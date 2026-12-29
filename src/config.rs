@@ -14,7 +14,7 @@ use std::{
 };
 
 const DEFAULT: &str = include_str!("../config/default.toml");
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Profile {
     Tutorial,
@@ -28,12 +28,12 @@ pub struct Keyboard {
     pub mode: activity::Mode,
     #[serde(default)]
     pub labels: crate::layout::Labels,
-    #[serde(default = "keyboard_enabled")]
+    #[serde(default = "default_enabled")]
     pub enabled: bool,
     #[serde(default = "default_rows")]
     pub history_rows: usize,
 }
-fn keyboard_enabled() -> bool {
+fn default_enabled() -> bool {
     true
 }
 fn default_rows() -> usize {
@@ -43,6 +43,17 @@ fn default_rows() -> usize {
 #[serde(deny_unknown_fields)]
 pub struct Module {
     pub enabled: bool,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tray {
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+impl Default for Tray {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -56,6 +67,8 @@ pub struct Settings {
     pub profile: Profile,
     pub keyboard: Keyboard,
     pub mouse: Module,
+    #[serde(default)]
+    pub tray: Tray,
     #[serde(default)]
     pub cursor: cursor::Settings,
     pub animation: Animation,

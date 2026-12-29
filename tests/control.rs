@@ -14,6 +14,7 @@ impl Session {
     fn cmd(&self) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_hudv"));
         c.env("XDG_RUNTIME_DIR", &self.root)
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env("XDG_CONFIG_HOME", self.root.join("config"));
         c
     }
@@ -188,4 +189,149 @@ primary = "primary""#,
     s.ok("stop");
     assert!(s.child.take().unwrap().wait().unwrap().success());
     assert!(!socket.exists());
+}
+
+#[test]
+fn tray_round_trip_on_private_bus() {
+    use dbus::{
+        arg::{PropMap, RefArg, Variant},
+        blocking::{stdintf::org_freedesktop_dbus::Properties, Connection},
+        channel::Channel,
+    };
+    use std::{
+        io::{BufRead, BufReader},
+        process::Stdio,
+        time::Instant,
+    };
+
+    struct PrivateBus(Child);
+    impl Drop for PrivateBus {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+    const MENU: &str = "com.canonical.dbusmenu";
+    let root = std::env::temp_dir().join(format!("hudv-tray-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let mut session = Session { root, child: None };
+    let mut bus = PrivateBus(
+        Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .env("XDG_RUNTIME_DIR", &session.root)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut addr = String::new();
+    BufReader::new(bus.0.stdout.take().unwrap())
+        .read_line(&mut addr)
+        .unwrap();
+    let mut ch = Channel::open_private(addr.trim()).unwrap();
+    ch.register().unwrap();
+    let conn = Connection::from(ch);
+    let register = || {
+        conn.request_name(WATCHER, false, false, true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            let msg = conn
+                .channel()
+                .blocking_pop_message(deadline.saturating_duration_since(Instant::now()))
+                .unwrap()
+                .expect("missing registration");
+            if msg.member().as_deref() == Some("RegisterStatusNotifierItem") {
+                assert_eq!(msg.read1::<String>().unwrap(), "/StatusNotifierItem");
+                break msg.sender().unwrap().to_string();
+            }
+        }
+    };
+    session.child = Some(
+        session
+            .cmd()
+            .env("DBUS_SESSION_BUS_ADDRESS", addr.trim())
+            .arg("daemon")
+            .spawn()
+            .unwrap(),
+    );
+    let id = register();
+    let timeout = Duration::from_secs(2);
+    let item = conn.with_proxy(&id, "/StatusNotifierItem", timeout);
+    let menu = conn.with_proxy(&id, "/Menu", timeout);
+    let title = || {
+        item.get::<String>("org.kde.StatusNotifierItem", "Title")
+            .unwrap()
+    };
+    assert!(title().contains("Preview"));
+    let pixmap: Vec<(i32, i32, Vec<u8>)> = item
+        .get("org.kde.StatusNotifierItem", "IconPixmap")
+        .unwrap();
+    assert_eq!(pixmap[0].2.len(), 32 * 32 * 4);
+    type Layout = (i32, PropMap, Vec<Variant<Box<dyn RefArg>>>);
+    let (_, root): (u32, Layout) = menu
+        .method_call(MENU, "GetLayout", (0i32, -1i32, Vec::<String>::new()))
+        .unwrap();
+    assert!(!root.2.is_empty());
+    let click = |id: i32| {
+        menu.method_call::<(), _, _, _>(MENU, "Event", (id, "clicked", Variant(0i32), 0u32))
+    };
+    assert!(click(5).is_err());
+    assert!(click(999).is_err());
+    click(4).unwrap();
+    assert!(session.ok("status").contains("mouse=false"));
+    click(51).unwrap();
+    assert!(session.ok("status").contains("paused=true"));
+    let wait_for = |condition: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + timeout;
+        while !condition() {
+            assert!(Instant::now() < deadline);
+            sleep(Duration::from_millis(10));
+        }
+    };
+    wait_for(&|| title().contains("Paused"));
+    session.ok("resume");
+    for id in [12, 23, 32, 42] {
+        click(id).unwrap();
+    }
+    session.ok("reload");
+    for id in [12, 23, 32, 42] {
+        wait_for(&|| {
+            let (v,): (Variant<Box<dyn RefArg>>,) = menu
+                .method_call(MENU, "GetProperty", (id, "toggle-state"))
+                .unwrap();
+            v.0.as_i64() == Some(1)
+        });
+    }
+    assert!(session.ok("status").contains("capture=false"));
+    conn.release_name(WATCHER).unwrap();
+    assert_eq!(register(), id);
+    let file = session.root.join("config/hud-visualizer/config.toml");
+    let defaults = include_str!("../config/default.toml");
+    fs::write(
+        &file,
+        defaults.replace("[tray]\nenabled = true", "[tray]\nenabled = false"),
+    )
+    .unwrap();
+    session.ok("reload");
+    wait_for(&|| {
+        item.get::<String>("org.kde.StatusNotifierItem", "Title")
+            .is_err()
+    });
+    fs::write(file, defaults).unwrap();
+    session.ok("reload");
+    assert_ne!(register(), id);
+    session.ok("stop");
+    assert!(session.child.take().unwrap().wait().unwrap().success());
+}
+
+#[test]
+fn desktop_launcher_uses_preview_without_evdev() {
+    let desktop = include_str!("../packaging/hud-visualizer.desktop");
+    let commands: Vec<_> = desktop
+        .lines()
+        .filter_map(|line| line.strip_prefix("Exec="))
+        .collect();
+    assert_eq!(commands, ["hudv daemon"]);
+    assert!(desktop.lines().any(|line| line == "Icon=hud-visualizer"));
+    assert!(include_str!("../packaging/hud-visualizer.svg").contains("<svg"));
 }

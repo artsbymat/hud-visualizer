@@ -16,6 +16,9 @@ history_rows = 3
 [mouse]
 enabled = true
 
+[tray]
+enabled = true
+
 [cursor]
 enabled = false
 ripples = true

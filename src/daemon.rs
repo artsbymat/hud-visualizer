@@ -35,6 +35,7 @@ struct Controls {
     mouse: Option<bool>,
     cursor: Option<bool>,
     profile: Option<Profile>,
+    style: cursor::Overrides,
 }
 impl Controls {
     fn update(&mut self, cfg: &Settings, command: &str) -> Option<&'static str> {
@@ -60,11 +61,7 @@ impl Controls {
                 "ok"
             }
             "v1 toggle keyboard" | "v1 toggle mouse" => {
-                let active = Controls {
-                    paused: false,
-                    ..*self
-                }
-                .enabled(cfg);
+                let active = self.selected(cfg);
                 if command.ends_with("mouse") {
                     self.mouse = Some(!active.1)
                 } else {
@@ -94,6 +91,9 @@ impl Controls {
         if self.paused {
             return (false, false);
         }
+        self.selected(c)
+    }
+    fn selected(&self, c: &Settings) -> (bool, bool) {
         (
             self.keyboard.unwrap_or(c.keyboard.enabled),
             self.mouse.unwrap_or(
@@ -133,7 +133,7 @@ fn peer(stream: &UnixStream) -> Result<()> {
     stream.set_write_timeout(limit)?;
     Ok(())
 }
-fn client(path: &Path, command: &str) -> Result<()> {
+pub(crate) fn request(path: &Path, command: &str) -> Result<String> {
     let mut stream = UnixStream::connect(path)?;
     peer(&stream)?;
     stream.write_all(format!("v1 {command}").as_bytes())?;
@@ -146,8 +146,7 @@ fn client(path: &Path, command: &str) -> Result<()> {
     if response.starts_with("error") {
         return Err(response.into());
     }
-    println!("{response}");
-    Ok(())
+    Ok(response)
 }
 fn receive(socket: &UnixListener) -> Result<(UnixStream, String)> {
     let (mut stream, _) = socket.accept()?;
@@ -213,6 +212,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
     let _cleanup = Cleanup(path.clone());
     fs::set_permissions(&path, Permissions::from_mode(0o600))?;
     let mut controls = Controls::default();
+    let mut tray = crate::tray::Tray::default();
     let mut devices = Vec::new();
     let mut activity = Activity::default();
     activity.layout = if live {
@@ -238,6 +238,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         }
         let (kb, mouse) = controls.enabled(&cfg);
         if reset {
+            controls.style.apply(&mut cfg.cursor);
             cursor = Cursor::new(&cfg.cursor);
             panel.clear();
             history.clear();
@@ -272,6 +273,28 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             }
             reset = false;
         }
+        let (keyboard, mouse_selected) = controls.selected(&cfg);
+        tray.sync(
+            cfg.tray.enabled,
+            &path,
+            crate::tray::State {
+                live,
+                paused: controls.paused,
+                keyboard,
+                mouse: mouse_selected,
+                cursor: live && controls.cursor_enabled(&cfg),
+                suppressed: live && access != Access::Allowed,
+                error: failed || denied || cursor.status() == "unavailable",
+                profile: controls.profile.unwrap_or(cfg.profile),
+                visibility: cfg.cursor.visibility,
+                shape: cfg.cursor.shape,
+                effect: if cfg.cursor.ripples {
+                    cfg.cursor.effect
+                } else {
+                    cursor::Effect::None
+                },
+            },
+        );
         let mut fds = vec![
             PollFd::new(&listener, PollFlags::IN),
             PollFd::new(&changes, PollFlags::IN),
@@ -421,6 +444,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                     });
                     "ok".into()
                 }
+                _ if controls.style.update(&command) => "ok".into(),
                 "v1 stop" => {
                     let _ = stream.write_all(b"stopped");
                     break;
@@ -622,6 +646,9 @@ hudv config check|path|default|show
 hudv keyboard on|off
 hudv mouse on|off
 hudv cursor on|off|toggle|status
+hudv cursor shape circle|squircle|rhombus
+hudv cursor visibility always|movement|click
+hudv cursor effect ripple|pulse|flash|none
 hudv preview cursor [left|right|middle|back|forward|hold|drag|ripple|pulse|flash|none]
 hudv profile tutorial|presentation|minimal
 hudv benchmark <seconds> [cursor]
@@ -671,7 +698,10 @@ Activity requires an active Hyprland session. Pause before sensitive input."
     match command.as_str() {
         "" | "daemon" => serve(&dir, path, false),
         "daemon --activity" => serve(&dir, path, true),
-        _ if command.len() <= 60 => client(&path, &command),
+        _ if command.len() <= 60 => {
+            println!("{}", request(&path, &command)?);
+            Ok(())
+        }
         _ => Err("invalid command".into()),
     }
 }
@@ -692,6 +722,7 @@ fn history_mode_accepts_omitted_keyboard_defaults() {
     "#;
     let settings: Settings = toml::from_str(config).unwrap();
     assert!(settings.keyboard.enabled);
+    assert!(settings.tray.enabled);
     assert_eq!(settings.keyboard.history_rows, 3);
     assert!(settings.privacy.allow_plain_keys);
     let disabled: Settings =

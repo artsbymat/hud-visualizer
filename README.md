@@ -4,7 +4,7 @@
 
 ## Build and preview
 
-Use Rust 2021 with a recent stable toolchain (tested with Rust 1.100), a C linker, libxkbcommon, xkeyboard-config and DejaVu Sans Bold. On Arch, the font package is `ttf-dejavu`. The application loads the system font at runtime. No font files are bundled.
+Use Rust 2021 with a recent stable toolchain (tested with Rust 1.100), a C linker, pkg-config, libdbus-1 with development headers, libxkbcommon, xkeyboard-config and DejaVu Sans Bold. On Arch, the font package is `ttf-dejavu`. The application loads the system font at runtime. No font files are bundled.
 
 ```sh
 cargo build --release --locked
@@ -25,6 +25,30 @@ hudv stop
 ```
 
 Preview uses synthetic input and a US layout. Only one daemon runs per runtime directory. Use `hudv protocols` for Wayland capabilities and `hudv session` to check session eligibility without opening input devices.
+
+## Desktop launcher and system tray
+
+The Arch package installs a HUD Visualizer launcher and icon. The launcher starts the preview daemon. It never starts device capture or changes a running daemon's mode. Reopening the launcher leaves the existing instance running.
+
+For a local Cargo installation, ensure the graphical session can find `hudv` on PATH. Install the desktop files from the repository root.
+
+```sh
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+install -Dm644 packaging/hud-visualizer.desktop "$data/applications/hud-visualizer.desktop"
+install -Dm644 packaging/hud-visualizer.svg "$data/icons/hicolor/scalable/apps/hud-visualizer.svg"
+```
+
+The tray uses the session D-Bus, a KDE StatusNotifierItem watcher and a DBusMenu host such as Waybar with its tray module enabled. An absent host or unavailable bus leaves the CLI usable. A watcher restart triggers registration again. Set `[tray]` with `enabled = false` to disable the tray, then reload. No panel configuration is changed. Tests use a private `dbus-daemon`.
+
+Open the icon menu to pause or resume, toggle keyboard and mouse, select a profile, reload settings or quit. Green indicates preview, blue activity mode, yellow pause, gray session suppression and red a configuration or backend error. Preview mode offers synthetic HUD and cursor examples. The live cursor switch requires an activity daemon. Open Configuration uses `xdg-open` on the TOML file, or its directory when the file is missing.
+
+Cursor style selections are runtime overrides. They survive reload and expire on daemon exit. They do not edit TOML or turn on tracking. Selecting a click effect enables effects, while None disables them. Visibility controls apply to live tracking. The same overrides are available from the CLI.
+
+```sh
+hudv cursor visibility always  # always, movement, click
+hudv cursor shape circle       # circle, squircle, rhombus
+hudv cursor effect ripple      # ripple, pulse, flash, none
+```
 
 ## Opt-in activity
 
@@ -57,6 +81,7 @@ Copy [config/default.toml](config/default.toml) to `$XDG_CONFIG_HOME/hud-visuali
 | hud.position | top-left, top-center, top-right, left, center, right, bottom-left, bottom-center, bottom-right |
 | hud.monitor | active, all or a Hyprland output name. A missing name falls back to the focused output. Without monitor metadata the compositor chooses a single output. |
 | hud.margin_x, hud.margin_y | 0–4096 logical pixels |
+| tray.enabled | Show a native tray item when a session bus and host are available (default true). |
 | keyboard.enabled, mouse.enabled | Independent booleans |
 | cursor.enabled | Defaults to false. The minimal profile disables the halo unless overridden. |
 | cursor.ripples | Enable click effects (default true). |
