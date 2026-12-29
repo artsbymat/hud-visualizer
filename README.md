@@ -107,9 +107,11 @@ hudv cursor-preview circle
 hudv cursor-preview squircle 10
 hudv cursor-preview rhombus 10
 hudv cursor-preview 30
+hudv cursor-preview --shape squircle --visibility movement --size 96 --thickness 3 --duration 15
+hudv cursor-preview --shape rhombus --visibility click --effect pulse --opacity 0.8 --color "#60A5FA"
 ```
 
-This command previews motion only. Use the synthetic click preview above to check the configured effect. Stop early with Ctrl+C. This standalone preview uses the same session and output checks as the diagnostic below. It leaves the system pointer visible, has an empty input region and does not open evdev. The default ring is 120 logical pixels across with 24 pixels of glow padding on each side. The preview follows cursor-session positions and only submits changed positions.
+Standalone previews use metadata for positioning. Click visibility or an explicit --effect simulates one left press for 500 ms. Only the always-visible motion preview reports presentation timing. With the preview daemon, try `hudv preview cursor hold`, `drag`, `ripple`, `pulse`, `flash` or `none` at a synthetic location. Overrides last for one preview. Stop early with Ctrl+C. This standalone preview uses the same session and output checks as the diagnostic below. It leaves the system pointer visible, has an empty input region and does not open evdev. The default ring is 120 logical pixels across with 24 pixels of glow padding on each side. The preview follows cursor-session positions and submits frames on position or visual changes.
 
 On Hyprland with Lua configuration, add this layer rule to prevent the compositor from animating the ring toward each new position. Reload Hyprland and start a new preview. The daemon halo and ripples share this namespace. Other layers keep their animation settings.
 

@@ -114,6 +114,12 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    pub fn motion_only(&self) -> bool {
+        self.visibility == Visibility::Movement
+    }
+    pub fn click_only(&self) -> bool {
+        self.visibility == Visibility::Click
+    }
     pub fn needs_buttons(&self) -> bool {
         (self.ripples && self.effect != Effect::None)
             || self.hold.unwrap_or(self.ripples)
@@ -187,6 +193,49 @@ impl Settings {
 }
 
 pub fn preview_args(args: &[String], mut style: Settings) -> Result<(u64, Settings)> {
+    if args.first().is_some_and(|arg| arg.starts_with("--")) {
+        let mut seconds = 15;
+        for pair in args.chunks(2) {
+            let [key, value] = pair else {
+                return Err("missing cursor preview option value".into());
+            };
+            match key.as_str() {
+                "--shape" => {
+                    style.shape = match value.as_str() {
+                        "circle" => Shape::Circle,
+                        "squircle" => Shape::Squircle,
+                        "rhombus" => Shape::Rhombus,
+                        _ => return Err("expected circle, squircle or rhombus".into()),
+                    }
+                }
+                "--effect" => {
+                    style.ripples = true;
+                    style.effect = match value.as_str() {
+                        "ripple" => Effect::Ripple,
+                        "pulse" => Effect::Pulse,
+                        "flash" => Effect::Flash,
+                        "none" => Effect::None,
+                        _ => return Err("expected ripple, pulse, flash or none".into()),
+                    }
+                }
+                "--visibility" => {
+                    style.visibility = match value.as_str() {
+                        "always" => Visibility::Always,
+                        "movement" => Visibility::Movement,
+                        "click" => Visibility::Click,
+                        _ => return Err("expected always, movement or click".into()),
+                    }
+                }
+                "--size" => style.size = value.parse()?,
+                "--thickness" => style.thickness = value.parse()?,
+                "--opacity" => style.opacity = value.parse()?,
+                "--color" => style.color = value.clone(),
+                "--duration" => seconds = value.parse()?,
+                _ => return Err("unknown cursor preview option".into()),
+            }
+        }
+        return Ok((seconds, style));
+    }
     let args = match args {
         [first, rest @ ..] if first.parse::<u64>().is_err() => {
             style.shape = match first.as_str() {
@@ -294,6 +343,7 @@ pub struct Cursor {
     tracker: Option<Tracker>,
     demo_until: Option<Instant>,
     demo_color: Option<u32>,
+    gesture: Option<(Instant, bool)>,
     ring: Option<Halo>,
     submitted: Option<(Point, Option<u32>, u8)>,
     visibility: VisibilityState,
@@ -346,6 +396,40 @@ impl Cursor {
         } else {
             self.point
         }
+    }
+    pub fn demo_command(
+        &mut self,
+        command: &str,
+        base: &Settings,
+        colors: Colors,
+        now: Instant,
+    ) -> bool {
+        let mut style = base.clone();
+        let gesture = match command.strip_prefix("v1 preview cursor ") {
+            Some(kind @ ("hold" | "drag")) => Some((now, kind == "drag")),
+            Some(kind @ ("ripple" | "pulse" | "flash" | "none")) => {
+                style.ripples = true;
+                style.effect = match kind {
+                    "ripple" => Effect::Ripple,
+                    "pulse" => Effect::Pulse,
+                    "flash" => Effect::Flash,
+                    _ => Effect::None,
+                };
+                None
+            }
+            _ if demo_button(command).is_some() => None,
+            _ => return false,
+        };
+        if self.style.effect != style.effect || self.gesture.is_some() || gesture.is_some() {
+            *self = Self::new(&style);
+        }
+        self.style = style;
+        self.demo(demo_button(command).unwrap_or(0), colors, now);
+        self.gesture = gesture;
+        if gesture.is_some() {
+            self.demo_until = Some(now + Duration::from_millis(1500).max(self.style.lifetime()));
+        }
+        true
     }
     pub fn demo(&mut self, button: usize, colors: Colors, now: Instant) {
         self.demo_until = Some(now + self.style.lifetime().max(TINT));
@@ -402,6 +486,9 @@ impl Cursor {
         });
     }
     fn tint(&self, now: Instant) -> Option<u32> {
+        if self.gesture.is_some() {
+            return self.demo_color;
+        }
         if let Some(end) = self.demo_until {
             self.demo_color
                 .filter(|_| now < end - self.style.lifetime().max(TINT) + TINT)
@@ -420,7 +507,13 @@ impl Cursor {
         };
         self.position()
             .filter(|_| alpha > 0 && self.style.opacity > 0.)
-            .map(|point| (point, self.tint(now), alpha))
+            .map(|mut point| {
+                if let Some((start, true)) = self.gesture {
+                    point.0 += (now.saturating_duration_since(start).as_secs_f32().min(1.5) * 160.)
+                        .round() as i32;
+                }
+                (point, self.tint(now), alpha)
+            })
     }
     pub fn next(&self, now: Instant) -> Option<Instant> {
         let target = self.target(now);
@@ -444,6 +537,14 @@ impl Cursor {
                 self.visibility
                     .next(now, self.ring.as_ref().is_some_and(Halo::pending)),
             )
+            .chain(self.gesture.and_then(|(start, drag)| {
+                let end = start + Duration::from_millis(1500);
+                (drag
+                    && now < end
+                    && self.style.opacity > 0.
+                    && !self.ring.as_ref().is_some_and(Halo::pending))
+                .then(|| (now + Duration::from_nanos(6_250_000)).min(end))
+            }))
             .chain(self.demo_until)
             .chain(
                 self.demo_until
@@ -488,7 +589,7 @@ impl Cursor {
         }
         Ok(())
     }
-    fn observe(&mut self, point: Option<Point>, now: Instant) {
+    pub fn observe(&mut self, point: Option<Point>, now: Instant) {
         if self.point.is_some() && self.point != point && point.is_some() && self.held.is_empty() {
             self.visibility.moved(&self.style, now);
         }
@@ -849,4 +950,29 @@ fn custom_hold_and_effects_are_independent() {
     c.input_at(0, evdev::InputEvent::new(1, 273, 1), colors, t);
     assert_eq!(c.tint(t), None);
     assert_eq!(c.clicks[0].color, 0x123456);
+}
+
+#[test]
+fn preview_flags_and_gestures_are_temporary() {
+    let base = Settings::default();
+    let colors = Colors(crate::theme::Palette::Frost.values());
+    let args="--shape squircle --visibility click --effect pulse --size 96 --thickness 3 --opacity 0.8 --color #123456 --duration 5".split_whitespace().map(String::from).collect::<Vec<_>>();
+    let (seconds, mut style) = preview_args(&args, base.clone()).unwrap();
+    style.validate(colors).unwrap();
+    assert_eq!(
+        (seconds, style.size, style.thickness, style.idle),
+        (5, 96, 3, 0x123456)
+    );
+    assert!(style.click_only() && style.effect == Effect::Pulse);
+    assert!(preview_args(&args[..15], base.clone()).is_err());
+    let t = Instant::now();
+    let mut c = Cursor::new(&base);
+    for name in ["drag", "hold", "pulse", "flash", "ripple", "none"] {
+        assert!(c.demo_command(&format!("v1 preview cursor {name}"), &base, colors, t));
+        assert_eq!(
+            c.target(t + Duration::from_millis(500)).unwrap().0 .0,
+            if name == "drag" { 320 } else { 240 }
+        );
+    }
+    assert!(base.effect == Effect::Ripple);
 }

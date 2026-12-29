@@ -266,6 +266,7 @@ pub enum Mode {
     Probe,
     Compare,
     Preview(crate::cursor::Settings),
+    Animated(crate::cursor::Settings, crate::theme::Colors, bool),
 }
 
 pub fn run(privacy: &Privacy, config: &Path, seconds: u64, mode: Mode) -> Result<()> {
@@ -301,17 +302,24 @@ pub fn run(privacy: &Privacy, config: &Path, seconds: u64, mode: Mode) -> Result
         Ok((x.saturating_sub(origin.0), y.saturating_sub(origin.1)))
     };
     let compare = matches!(mode, Mode::Compare);
+    let mut animated = match &mode {
+        Mode::Animated(style, colors, click) => {
+            Some((crate::cursor::Cursor::new(style), *colors, *click))
+        }
+        _ => None,
+    };
     let mut preview = match mode {
         Mode::Preview(style) => Some(Preview::new(style)),
         _ => None,
     };
-    if preview.is_some() && state.last.is_none() {
+    let visual = preview.is_some() || animated.is_some();
+    if visual && state.last.is_none() {
         return Err("no cursor metadata; check cursorpos permission and compositor support".into());
     }
 
     let initial = state
         .last
-        .filter(|_| preview.is_none())
+        .filter(|_| !visual)
         .map(|point| reference().map(|r| distance(point, r)))
         .transpose()?;
     let start = Instant::now();
@@ -320,7 +328,38 @@ pub fn run(privacy: &Privacy, config: &Path, seconds: u64, mode: Mode) -> Result
     }
     let end = start + Duration::from_secs(seconds);
     let mut comparisons = Comparisons::default();
+    let mut release = None;
+    let mut leaves = state.leaves;
     while Instant::now() < end {
+        let mut wake = end;
+        if let Some((cursor, colors, click)) = &mut animated {
+            let now = Instant::now();
+            if leaves != state.leaves {
+                cursor.observe(None, now);
+                leaves = state.leaves;
+            }
+            cursor.observe(state.last, now);
+            if *click {
+                cursor.input(0, evdev::InputEvent::new(1, 272, 1), *colors);
+                *click = false;
+                release = Some(now + Duration::from_millis(500));
+            }
+            if let Some(at) = release {
+                if now >= at {
+                    cursor.input(0, evdev::InputEvent::new(1, 272, 0), *colors);
+                    release = None;
+                } else {
+                    wake = wake.min(at);
+                }
+            }
+            if cursor.next(now).is_some_and(|at| at <= now) {
+                state.verify(&mut monitor, privacy)?;
+                cursor.draw(now)?;
+            }
+            if let Some(at) = cursor.next(now) {
+                wake = wake.min(at);
+            }
+        }
         if let Some(view) = &mut preview {
             if state.last.is_some_and(|point| view.needs_commit(point)) {
                 state.verify(&mut monitor, privacy)?;
@@ -340,9 +379,12 @@ pub fn run(privacy: &Privacy, config: &Path, seconds: u64, mode: Mode) -> Result
         if let Some(halo) = preview.as_ref().and_then(|view| view.surface.as_ref()) {
             fds.push(PollFd::new(halo, halo.interests()));
         }
-        let timeout = Timespec::try_from(end.saturating_duration_since(Instant::now()))?;
+        if let Some((cursor, _, _)) = &animated {
+            cursor.poll(&mut fds);
+        }
+        let timeout = Timespec::try_from(wake.saturating_duration_since(Instant::now()))?;
         if poll(&mut fds, Some(&timeout))? == 0 {
-            break;
+            continue;
         }
         if fds.iter().any(|fd| {
             fd.revents()
@@ -353,8 +395,14 @@ pub fn run(privacy: &Privacy, config: &Path, seconds: u64, mode: Mode) -> Result
         }
         let display = fds[0].revents().contains(PollFlags::IN);
         let layer_events = fds.get(3).map(PollFd::revents).filter(|f| !f.is_empty());
-        if !fds[1].revents().is_empty() {
+        let verify = !fds[1].revents().is_empty();
+        let flags: Vec<_> = fds[3..].iter().map(PollFd::revents).collect();
+        drop(fds);
+        if verify {
             state.verify(&mut monitor, privacy)?;
+        }
+        if let Some((cursor, _, _)) = &mut animated {
+            cursor.dispatch(&flags)?;
         }
         if let Some(flags) = layer_events {
             if let Some(halo) = preview.as_mut().and_then(|view| view.surface.as_mut()) {
@@ -376,6 +424,10 @@ pub fn run(privacy: &Privacy, config: &Path, seconds: u64, mode: Mode) -> Result
         }
     }
     state.verify(&mut monitor, privacy)?;
+    if animated.is_some() {
+        println!("positions={}", state.positions);
+        return Ok(());
+    }
     if let Some(view) = preview {
         if let Some(mut halo) = view.surface {
             let deadline = Instant::now() + Duration::from_millis(60);

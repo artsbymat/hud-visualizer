@@ -506,12 +506,10 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                     if !live && !controls.paused && command.starts_with("v1 preview cursor") =>
                 {
                     reset = false;
-                    match cursor::demo_button(command) {
-                        Some(button) => {
-                            cursor.demo(button, cfg.colors, Instant::now());
-                            "ok".into()
-                        }
-                        None => "error: invalid cursor preview".into(),
+                    if cursor.demo_command(command, &cfg.cursor, cfg.colors, Instant::now()) {
+                        "ok".into()
+                    } else {
+                        "error: invalid cursor preview".into()
                     }
                 }
                 "v1 preview history" if kb => {
@@ -667,10 +665,12 @@ pub fn run(args: &[String]) -> Result<()> {
             "hudv [daemon [--activity]]
 hudv status | pause | resume | preview [history] | reload | stop
 hudv toggle [keyboard|mouse|cursor]
-hudv preview cursor [left|right|middle|back|forward]
+hudv preview cursor [left|right|middle|back|forward|hold|drag|ripple|pulse|flash|none]
 hudv profile tutorial|presentation|minimal
 hudv benchmark <seconds>
 hudv cursor-preview [circle|squircle|rhombus] [seconds] (default 15, range 1..60)
+hudv cursor-preview [--shape NAME] [--visibility MODE] [--effect NAME] [--size PX]
+                    [--thickness PX] [--opacity VALUE] [--color COLOR] [--duration SEC]
 hudv cursor-probe <seconds> [--compare] (cursor metadata only, no images)
 hudv session | protocols | hotplug | idle|load|follow [seconds]
 
@@ -685,8 +685,14 @@ Activity requires an active Hyprland session. Pause before sensitive input."
             let cfg = load()?;
             let (duration, mode) = match (name.as_str(), rest) {
                 ("cursor-preview", args) => {
-                    let (seconds, style) = cursor::preview_args(args, cfg.cursor)?;
-                    (seconds, Mode::Preview(style))
+                    let (seconds, mut style) = cursor::preview_args(args, cfg.cursor)?;
+                    style.validate(cfg.colors)?;
+                    let click = style.click_only() || args.iter().any(|a| a == "--effect");
+                    if style.motion_only() || click {
+                        (seconds, Mode::Animated(style, cfg.colors, click))
+                    } else {
+                        (seconds, Mode::Preview(style))
+                    }
                 }
                 ("cursor-probe", [seconds]) => (seconds.parse()?, Mode::Probe),
                 ("cursor-probe", [seconds, flag]) if flag == "--compare" => {
