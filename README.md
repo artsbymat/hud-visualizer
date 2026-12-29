@@ -56,6 +56,12 @@ Copy [config/default.toml](config/default.toml) to `$XDG_CONFIG_HOME/hud-visuali
 | keyboard.enabled, mouse.enabled | Independent booleans |
 | cursor.enabled | Defaults to false. The minimal profile disables the halo unless overridden. |
 | cursor.ripples | Defaults to true. Enables button colors and expanding rings when tracking is active. |
+| cursor.shape | circle (default), squircle or rhombus |
+| cursor.size | Even diameter or width in logical pixels, 24–240. Defaults to 120. |
+| cursor.thickness | 1–12 logical pixels, at most a quarter of the size. Defaults to 4. |
+| cursor.color | Idle theme role (default primary) or quoted #RRGGBB. Button colors follow the theme. |
+| cursor.glow, cursor.opacity | Boolean glow (default true) and overall opacity from 0.0 to 1.0 (default 1.0). |
+| cursor.effect | ripple (two waves), pulse (expand and contract), flash (brief fill) or none (hold tint only). Requires cursor.ripples for live events. |
 | keyboard.mode | shortcut shows modifiers and shortcuts. keyboard adds standalone Escape, F1–F12, arrows and Delete in a single row. history adds those keys with multiple rows. Ordinary typing stays hidden by default. |
 | keyboard.labels | hybrid, text or symbol |
 | keyboard.history_rows | 1–3, newest nearest the anchor |
@@ -80,13 +86,22 @@ info = "primary"
 
 With `hudv daemon --activity` running, use `hudv toggle cursor` in another terminal and check `hudv status`. To enable tracking at startup, set `enabled = true` under `[cursor]`. Tracking requires one seat, one unrotated scale-1 output and access to Wayland cursor-session metadata. If tracking is unavailable, the keyboard and mouse HUD can still run.
 
-Click effects use mouse button events even when the mouse panel is hidden. Set `ripples = false` for the ring alone. The ring stays tinted while a button is held, including during a drag. The most recently pressed button still held determines the color. Each ripple stays at the latest known cursor position when the daemon processes the press. Rapid movement can offset it from the actual click. Up to four ripples overlap.
+Click effects use mouse button events even when the mouse panel is hidden. Set `ripples = false` for the ring alone. The ring stays tinted while a button is held, including during a drag. The most recently pressed button still held determines the color. Each click effect stays at the latest known cursor position when the daemon processes the press. Rapid movement can offset it from the actual click. Up to four effects overlap.
 
 With the preview daemon (`hudv daemon`), use `hudv preview cursor right` to simulate a click at a fixed point without reading devices. Choose `left` (default), `right`, `middle`, `back` or `forward`.
 
 ## Cursor preview
 
-Run `hudv cursor-preview` for a 15-second Aurora ring or `hudv cursor-preview 30` for a longer test (1–60 seconds). Stop early with Ctrl+C. This standalone preview uses the same session and output checks as the diagnostic below. It leaves the system pointer visible, has an empty input region and does not open evdev. The ring is 120 logical pixels across with 24 pixels of glow padding on each side. The preview follows cursor-session positions and only submits changed positions.
+Run `hudv cursor-preview` for 15 seconds using the configured style. Supply a shape to override it for one run and an optional duration of 1–60 seconds.
+
+```sh
+hudv cursor-preview circle
+hudv cursor-preview squircle 10
+hudv cursor-preview rhombus 10
+hudv cursor-preview 30
+```
+
+This command previews motion only. Use the synthetic click preview above to check the configured effect. Stop early with Ctrl+C. This standalone preview uses the same session and output checks as the diagnostic below. It leaves the system pointer visible, has an empty input region and does not open evdev. The default ring is 120 logical pixels across with 24 pixels of glow padding on each side. The preview follows cursor-session positions and only submits changed positions.
 
 On Hyprland with Lua configuration, add this layer rule to prevent the compositor from animating the ring toward each new position. Reload Hyprland and start a new preview. The daemon halo and ripples share this namespace. Other layers keep their animation settings.
 

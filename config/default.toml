@@ -19,6 +19,13 @@ enabled = true
 [cursor]
 enabled = false
 ripples = true
+shape = "circle"
+size = 120
+thickness = 4
+glow = true
+opacity = 1.0
+color = "primary"
+effect = "ripple"
 
 [animation]
 display_duration = 1500

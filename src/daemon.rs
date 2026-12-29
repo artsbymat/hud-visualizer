@@ -120,6 +120,7 @@ fn load() -> Result<Settings> {
         return Err("invalid HUD geometry".into());
     }
     cfg.colors = cfg.theme.resolve(&config_dir()?)?;
+    cfg.cursor.validate(cfg.colors)?;
     cfg.privacy.validate()?;
     Ok(cfg)
 }
@@ -318,7 +319,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
     loop {
         let (kb, mouse) = controls.enabled(&cfg);
         if reset {
-            cursor = Cursor::default();
+            cursor = Cursor::new(&cfg.cursor);
             panel.clear();
             history.clear();
             devices.clear();
@@ -617,7 +618,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                 }
             }
         }
-        if draw_cursor && cursor.draw(now, cfg.colors).is_err() {
+        if draw_cursor && cursor.draw(now).is_err() {
             cursor.disable();
             if let Some((_, message)) = &mut reply {
                 *message = "error: cursor unavailable".into();
@@ -669,7 +670,7 @@ hudv toggle [keyboard|mouse|cursor]
 hudv preview cursor [left|right|middle|back|forward]
 hudv profile tutorial|presentation|minimal
 hudv benchmark <seconds>
-hudv cursor-preview [seconds] (default 15, range 1..60)
+hudv cursor-preview [circle|squircle|rhombus] [seconds] (default 15, range 1..60)
 hudv cursor-probe <seconds> [--compare] (cursor metadata only, no images)
 hudv session | protocols | hotplug | idle|load|follow [seconds]
 
@@ -680,23 +681,20 @@ Activity requires an active Hyprland session. Pause before sensitive input."
     }
     if let [name, rest @ ..] = args {
         use crate::cursor_probe::Mode;
-        let cursor = match (name.as_str(), rest) {
-            ("cursor-preview", []) => Some((15, Mode::Preview)),
-            ("cursor-preview", [seconds]) => Some((seconds.parse()?, Mode::Preview)),
-            ("cursor-probe", [seconds]) => Some((seconds.parse()?, Mode::Probe)),
-            ("cursor-probe", [seconds, flag]) if flag == "--compare" => {
-                Some((seconds.parse()?, Mode::Compare))
-            }
-            ("cursor-preview" | "cursor-probe", _) => {
-                return Err(
-                    "usage: hudv cursor-preview [seconds] | cursor-probe <seconds> [--compare]"
-                        .into(),
-                )
-            }
-            _ => None,
-        };
-        if let Some((duration, mode)) = cursor {
-            return crate::cursor_probe::run(&load()?.privacy, &config_dir()?, duration, mode);
+        if name == "cursor-preview" || name == "cursor-probe" {
+            let cfg = load()?;
+            let (duration, mode) = match (name.as_str(), rest) {
+                ("cursor-preview", args) => {
+                    let (seconds, style) = cursor::preview_args(args, cfg.cursor)?;
+                    (seconds, Mode::Preview(style))
+                }
+                ("cursor-probe", [seconds]) => (seconds.parse()?, Mode::Probe),
+                ("cursor-probe", [seconds, flag]) if flag == "--compare" => {
+                    (seconds.parse()?, Mode::Compare)
+                }
+                _ => return Err("usage: hudv cursor-probe <seconds> [--compare]".into()),
+            };
+            return crate::cursor_probe::run(&cfg.privacy, &config_dir()?, duration, mode);
         }
     }
     if command == "session" {

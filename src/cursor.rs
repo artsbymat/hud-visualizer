@@ -1,6 +1,6 @@
 use crate::{
     activity::{self, Face},
-    cursor_preview::{raster, RADIUS, SIDE},
+    cursor_preview::raster,
     cursor_probe::Tracker,
     render::Image,
     session::{Monitor, Privacy},
@@ -17,21 +17,105 @@ use std::{
 const LIFE: Duration = Duration::from_millis(350);
 const TINT: Duration = Duration::from_millis(150);
 const LIMIT: usize = 4;
-const WAVE_SIDE: i32 = 192;
+#[derive(Clone, Copy, Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shape {
+    #[default]
+    Circle,
+    Squircle,
+    Rhombus,
+}
 
-#[derive(serde::Deserialize)]
+impl Shape {
+    pub fn distance(self, x: f32, y: f32) -> f32 {
+        match self {
+            Self::Circle => (x * x + y * y).sqrt(),
+            Self::Squircle => (x.powi(4) + y.powi(4)).sqrt().sqrt(),
+            Self::Rhombus => x.abs() + y.abs(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Effect {
+    #[default]
+    Ripple,
+    Pulse,
+    Flash,
+    None,
+}
+
+#[derive(Clone, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub enabled: bool,
     pub ripples: bool,
+    pub shape: Shape,
+    pub size: i32,
+    pub thickness: i32,
+    pub glow: bool,
+    pub opacity: f32,
+    color: String,
+    #[serde(skip)]
+    pub idle: u32,
+    effect: Effect,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: false,
             ripples: true,
+            shape: Shape::Circle,
+            size: 120,
+            thickness: 4,
+            glow: true,
+            opacity: 1.,
+            color: "primary".into(),
+            idle: crate::theme::Palette::Aurora.values()[0],
+            effect: Effect::Ripple,
         }
     }
+}
+impl Settings {
+    pub fn validate(&mut self, colors: Colors) -> Result<()> {
+        if !(24..=240).contains(&self.size)
+            || self.size % 2 != 0
+            || !(1..=12.min(self.size / 4)).contains(&self.thickness)
+            || !(0.0..=1.).contains(&self.opacity)
+        {
+            return Err("invalid cursor geometry or opacity".into());
+        }
+        self.idle = colors.resolve_color(&self.color)?;
+        Ok(())
+    }
+    pub fn side(&self) -> i32 {
+        self.size + 48
+    }
+    fn effect_side(&self) -> i32 {
+        2 * ((self.size as f32 * 0.765).ceil() as i32 + 4)
+    }
+}
+
+pub fn preview_args(args: &[String], mut style: Settings) -> Result<(u64, Settings)> {
+    let args = match args {
+        [first, rest @ ..] if first.parse::<u64>().is_err() => {
+            style.shape = match first.as_str() {
+                "circle" => Shape::Circle,
+                "squircle" => Shape::Squircle,
+                "rhombus" => Shape::Rhombus,
+                _ => return Err("expected circle, squircle or rhombus".into()),
+            };
+            rest
+        }
+        _ => args,
+    };
+    let seconds = match args {
+        [] => 15,
+        [seconds] => seconds.parse()?,
+        _ => return Err("expected an optional shape and duration".into()),
+    };
+    Ok((seconds, style))
 }
 
 pub fn demo_button(command: &str) -> Option<usize> {
@@ -44,49 +128,64 @@ pub fn demo_button(command: &str) -> Option<usize> {
         .position(|name| *name == button)
 }
 
-struct Ripple {
+struct Click {
     origin: Point,
     color: u32,
     start: Instant,
     layer: Option<Halo>,
 }
 
-impl Ripple {
-    fn render(&mut self, now: Instant) -> Result<()> {
+impl Click {
+    fn render(&mut self, now: Instant, style: &Settings) -> Result<()> {
         if self.layer.as_ref().is_some_and(Halo::pending) {
             return Ok(());
         }
         let layer = match &mut self.layer {
             Some(layer) => layer,
             None => {
-                let layer = Halo::cursor_layer(WAVE_SIDE)?;
+                let layer = Halo::cursor_layer(style.effect_side())?;
                 layer.center(self.origin);
                 self.layer.insert(layer)
             }
         };
         let t = now.saturating_duration_since(self.start).as_secs_f32() / LIFE.as_secs_f32();
-        layer.replace(waves(self.color, t))
+        layer.replace(effect_frame(style, self.color, t))
     }
 }
 
-fn waves(color: u32, t: f32) -> Image {
-    let mut bytes = vec![0; (WAVE_SIDE * WAVE_SIDE * 4) as usize];
-    let radii = [0.28, 0.53].map(|growth| RADIUS as f32 * (1. + growth * (1. - (1. - t).powi(2))));
+fn effect_frame(style: &Settings, color: u32, t: f32) -> Image {
+    let side = style.effect_side();
+    let radius = style.size as f32 / 2.;
+    let pulse = radius * (1. + 0.24 * (std::f32::consts::PI * t).sin());
+
+    let mut bytes = vec![0; (side * side * 4) as usize];
+    let radii = [0.28, 0.53].map(|growth| radius * (1. + growth * (1. - (1. - t).powi(2))));
     let strength = [0.9 * (1. - t), 0.7 * (1. - t).powi(2)];
     for (i, pixel) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let offset = |v: i32| v as f32 + 0.5 - WAVE_SIDE as f32 / 2.;
-        let x = offset(i as i32 % WAVE_SIDE);
-        let y = offset(i as i32 / WAVE_SIDE);
-        let r = (x * x + y * y).sqrt();
+        let offset = |v: i32| v as f32 + 0.5 - side as f32 / 2.;
+        let x = offset(i as i32 % side);
+        let y = offset(i as i32 / side);
+        let r = style.shape.distance(x, y);
         let wave = |j: usize| strength[j] * (2. - (r - radii[j]).abs()).clamp(0., 1.);
-        let alpha = (255. * (1. - (1. - wave(0)) * (1. - wave(1)))).round() as u32;
+        let coverage = match style.effect {
+            Effect::Ripple => 1. - (1. - wave(0)) * (1. - wave(1)),
+            Effect::Pulse => {
+                (pulse - r + 0.5)
+                    .min(r - pulse + style.thickness as f32 + 0.5)
+                    .clamp(0., 1.)
+                    * (1. - t * t)
+            }
+            Effect::Flash => (radius - r + 0.5).clamp(0., 1.) * 0.65 * (1. - t).powi(3),
+            Effect::None => 0.,
+        };
+        let alpha = (255. * style.opacity * coverage).round() as u32;
         if alpha > 0 {
             *pixel = crate::cursor_preview::premultiply(color, alpha);
         }
     }
     Image {
-        width: WAVE_SIDE,
-        height: WAVE_SIDE,
+        width: side,
+        height: side,
         scale: Default::default(),
         bytes,
     }
@@ -94,16 +193,24 @@ fn waves(color: u32, t: f32) -> Image {
 
 #[derive(Default)]
 pub struct Cursor {
+    style: Settings,
     tracker: Option<Tracker>,
     demo_until: Option<Instant>,
+    demo_color: Option<u32>,
     ring: Option<Halo>,
     submitted: Option<(Point, Option<u32>)>,
     held: Vec<(usize, usize, u32)>,
-    clicks: VecDeque<Ripple>,
+    clicks: VecDeque<Click>,
     unavailable: bool,
 }
 
 impl Cursor {
+    pub fn new(style: &Settings) -> Self {
+        Self {
+            style: style.clone(),
+            ..Default::default()
+        }
+    }
     pub fn start(&mut self, monitor: &Monitor, privacy: &Privacy) {
         match Tracker::start(monitor, privacy) {
             Ok(tracker) => self.tracker = Some(tracker),
@@ -140,6 +247,7 @@ impl Cursor {
     }
     pub fn demo(&mut self, button: usize, colors: Colors, now: Instant) {
         self.demo_until = Some(now + LIFE);
+        self.demo_color = Some(colors.color(Face::Mouse(button)));
         self.click(button, colors, now);
     }
     pub fn input(&mut self, device: usize, event: evdev::InputEvent, colors: Colors) {
@@ -167,10 +275,13 @@ impl Cursor {
         self.push(origin, button, colors, now);
     }
     fn push(&mut self, origin: Point, button: usize, colors: Colors, now: Instant) {
+        if self.style.effect == Effect::None {
+            return;
+        }
         if self.clicks.len() == LIMIT {
             self.clicks.pop_front();
         }
-        self.clicks.push_back(Ripple {
+        self.clicks.push_back(Click {
             origin,
             color: colors.color(Face::Mouse(button)),
             start: now,
@@ -178,11 +289,8 @@ impl Cursor {
         });
     }
     fn tint(&self, now: Instant) -> Option<u32> {
-        if self.demo_until.is_some() {
-            self.clicks
-                .back()
-                .filter(|click| now < click.start + TINT)
-                .map(|click| click.color)
+        if let Some(end) = self.demo_until {
+            self.demo_color.filter(|_| now < end - LIFE + TINT)
         } else {
             self.held.last().map(|entry| entry.2)
         }
@@ -208,10 +316,9 @@ impl Cursor {
             .into_iter()
             .chain(self.demo_until)
             .chain(
-                self.clicks
-                    .back()
-                    .map(|c| c.start + TINT)
-                    .filter(|t| self.demo_until.is_some() && *t > now),
+                self.demo_until
+                    .map(|end| end - LIFE + TINT)
+                    .filter(|t| *t > now),
             )
             .min()
     }
@@ -250,9 +357,9 @@ impl Cursor {
         }
         Ok(())
     }
-    pub fn draw(&mut self, now: Instant, colors: Colors) -> Result<()> {
+    pub fn draw(&mut self, now: Instant) -> Result<()> {
         if self.demo_until.is_some_and(|end| now >= end) {
-            *self = Self::default();
+            *self = Self::new(&self.style);
             return Ok(());
         }
         self.clicks.retain(|c| now < c.start + LIFE);
@@ -262,14 +369,18 @@ impl Cursor {
         if self.submitted != Some(target) && !self.ring.as_ref().is_some_and(Halo::pending) {
             let ring = match &mut self.ring {
                 Some(layer) => layer,
-                None => self.ring.insert(Halo::cursor_layer(SIDE)?),
+                None => self.ring.insert(Halo::cursor_layer(self.style.side())?),
             };
             ring.center(target.0);
             if self.submitted.is_none_or(|last| last.1 != target.1) {
-                let bytes = raster(target.1.unwrap_or(colors.0[0]), target.1.is_some());
+                let bytes = raster(
+                    &self.style,
+                    target.1.unwrap_or(self.style.idle),
+                    target.1.is_some(),
+                );
                 ring.replace(Image {
-                    width: SIDE,
-                    height: SIDE,
+                    width: self.style.side(),
+                    height: self.style.side(),
                     bytes,
                     scale: Default::default(),
                 })?;
@@ -279,7 +390,7 @@ impl Cursor {
             self.submitted = Some(target);
         }
         for click in &mut self.clicks {
-            click.render(now)?;
+            click.render(now, &self.style)?;
         }
         Ok(())
     }
@@ -290,6 +401,65 @@ mod tests {
     use super::*;
     use crate::theme::Palette;
     use evdev::InputEvent;
+
+    #[test]
+    fn preview_shape_override_preserves_duration_and_style() {
+        let base = Settings {
+            size: 80,
+            ..Default::default()
+        };
+        assert_eq!(preview_args(&["30".into()], base.clone()).unwrap().0, 30);
+        for (name, diagonal) in [
+            ("circle", std::f32::consts::SQRT_2),
+            ("squircle", 1.189),
+            ("rhombus", 2.),
+        ] {
+            let (duration, style) = preview_args(&[name.into()], base.clone()).unwrap();
+            assert_eq!((duration, style.size), (15, 80));
+            assert!((style.shape.distance(1., 1.) - diagonal).abs() < 0.001);
+            assert_eq!(
+                preview_args(&[name.into(), "5".into()], base.clone())
+                    .unwrap()
+                    .0,
+                5
+            );
+        }
+        assert!(preview_args(&["star".into()], base).is_err());
+    }
+
+    #[test]
+    fn configured_shapes_and_effects_keep_transparent_edges() {
+        let colors = Colors(Palette::Frost.values());
+        for shape in ["circle", "squircle", "rhombus"] {
+            for effect in ["ripple", "pulse", "flash", "none"] {
+                let mut style: Settings = toml::from_str(&format!(
+                    "shape='{shape}'\neffect='{effect}'\ncolor='#ff3300'\nglow=false\nopacity=0.5\nsize=80\nthickness=3"
+                )).unwrap();
+                style.validate(colors).unwrap();
+                assert_eq!(style.idle, 0xff3300);
+                let side = style.side() as usize;
+                let ring = raster(&style, style.idle, false);
+                let alpha =
+                    |x| u32::from_ne_bytes(ring.as_chunks::<4>().0[side / 2 * side + x]) >> 24;
+                assert_eq!(alpha(side / 2 + 41usize), 0);
+                assert_eq!(alpha(side / 2 + 38usize), 128);
+                let mut cursor = Cursor::new(&style);
+                let now = Instant::now();
+                cursor.demo(1, colors, now);
+                assert_eq!(cursor.tint(now), Some(colors.0[1]));
+                assert_eq!(cursor.clicks.is_empty(), effect == "none");
+                let frame = effect_frame(&style, style.idle, 0.5);
+                assert_eq!(frame.bytes.iter().all(|v| *v == 0), effect == "none");
+                assert!(frame.bytes[..frame.width as usize * 4]
+                    .iter()
+                    .all(|v| *v == 0));
+                assert!(effect_frame(&style, style.idle, 1.)
+                    .bytes
+                    .iter()
+                    .all(|v| *v == 0));
+            }
+        }
+    }
 
     #[test]
     fn only_button_presses_start_effects() {
@@ -332,7 +502,7 @@ mod tests {
         assert_eq!(cursor.clicks.len(), 3);
         cursor.demo_until = None;
         let later = now + Duration::from_secs(10);
-        cursor.draw(later, colors).unwrap();
+        cursor.draw(later).unwrap();
         assert!(cursor.clicks.is_empty());
         assert_eq!(cursor.tint(later), Some(colors.0[1]));
         cursor.input(0, InputEvent::new(1, 273, 0), colors);
@@ -356,9 +526,9 @@ mod tests {
         assert_eq!(cursor.clicks.len(), LIMIT);
         assert_eq!(cursor.clicks.front().unwrap().origin, (5, -5));
         assert_eq!(cursor.clicks.back().unwrap().origin, (8, -8));
-        assert_eq!(cursor.target(now), Some(((240, 240), Some(colors.0[2]))));
+        assert_eq!(cursor.target(now), Some(((240, 240), Some(colors.0[1]))));
         assert_eq!(cursor.target(now + TINT), Some(((240, 240), None)));
-        cursor.draw(now + LIFE, colors).unwrap();
+        cursor.draw(now + LIFE).unwrap();
         assert_eq!(cursor.status(), "off");
         assert_eq!(cursor.next(now + LIFE), None);
     }
@@ -366,18 +536,23 @@ mod tests {
     #[test]
     fn two_ripples_expand_and_fade_without_clipping() {
         let color = Palette::Aurora.values()[1];
-        let middle = waves(color, 0.5);
-        let center = WAVE_SIDE / 2;
+        let style = Settings::default();
+        let side = style.effect_side();
+        let middle = effect_frame(&style, color, 0.5);
+        let center = side / 2;
         let alpha = |r: i32| {
             u32::from_ne_bytes(
-                middle.bytes.as_chunks::<4>().0[(center * WAVE_SIDE + center + r) as usize],
+                middle.bytes.as_chunks::<4>().0[(center * side + center + r) as usize],
             ) >> 24
         };
         assert_eq!(alpha(0), 0);
         assert!(alpha(72) > alpha(83) && alpha(83) > 0);
         assert_eq!(alpha(78), 0);
         assert_eq!(alpha(95), 0);
-        assert!(waves(color, 1.).bytes.iter().all(|b| *b == 0));
-        assert_ne!(raster(color, true), raster(color, false));
+        assert!(effect_frame(&style, color, 1.)
+            .bytes
+            .iter()
+            .all(|b| *b == 0));
+        assert_ne!(raster(&style, color, true), raster(&style, color, false));
     }
 }

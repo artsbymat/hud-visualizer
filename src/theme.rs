@@ -99,6 +99,19 @@ impl Theme {
 #[derive(Clone, Copy, Default)]
 pub struct Colors(pub [u32; 8]);
 
+impl Colors {
+    pub fn resolve_color(self, name: &str) -> Result<u32> {
+        if let Some(index) = ROLES.iter().position(|role| *role == name) {
+            return Ok(self.0[index]);
+        }
+        let hex = name
+            .strip_prefix('#')
+            .filter(|s| s.len() == 6 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+            .ok_or("invalid cursor color")?;
+        Ok(u32::from_str_radix(hex, 16)?)
+    }
+}
+
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Palette {

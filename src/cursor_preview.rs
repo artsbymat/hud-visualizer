@@ -1,27 +1,29 @@
-use crate::{surface::Halo, theme::Palette, Point, Result};
-
-pub(crate) const RADIUS: i32 = 60;
-const PADDING: i32 = 24;
-pub(crate) const SIDE: i32 = 2 * (RADIUS + PADDING);
+use crate::{cursor::Settings, surface::Halo, Point, Result};
 
 pub(crate) fn premultiply(color: u32, alpha: u32) -> [u8; 4] {
     let channel = |shift: u32| (((color >> shift) & 255) * alpha + 127) / 255;
     (alpha << 24 | channel(16) << 16 | channel(8) << 8 | channel(0)).to_ne_bytes()
 }
 
-pub(crate) fn raster(color: u32, active: bool) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity((SIDE * SIDE * 4) as usize);
-    for y in 0..SIDE {
-        for x in 0..SIDE {
-            let offset = |v: i32| v as f32 + 0.5 - (SIDE / 2) as f32;
-            let depth = RADIUS as f32 - offset(x).hypot(offset(y));
+pub(crate) fn raster(style: &Settings, color: u32, active: bool) -> Vec<u8> {
+    let side = style.side();
+    let mut bytes = Vec::with_capacity((side * side * 4) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let offset = |v: i32| v as f32 + 0.5 - (side / 2) as f32;
+            let depth = style.size as f32 / 2. - style.shape.distance(offset(x), offset(y));
             let glow = |width: f32, blur: f32, opacity: f32| {
+                if !style.glow {
+                    return 0.;
+                }
                 let d = (depth - width / 2.) / (blur / 2.);
                 opacity * width / ((std::f32::consts::PI / 2.).sqrt() * blur) * (-0.5 * d * d).exp()
             };
             let ambient = glow(10., 13., 0.565);
             let inner = glow(6., 5., 0.855);
-            let stroke = (depth + 0.5).min(4. - depth).clamp(0., 1.);
+            let stroke = (depth + 0.5)
+                .min(style.thickness as f32 - depth)
+                .clamp(0., 1.);
             let fill = if depth <= 0. {
                 0.
             } else if active {
@@ -29,7 +31,9 @@ pub(crate) fn raster(color: u32, active: bool) -> Vec<u8> {
             } else {
                 0.02
             };
-            let alpha = ((1. - (1. - fill) * (1. - stroke) * (1. - inner) * (1. - ambient)) * 255.)
+            let alpha = ((1. - (1. - fill) * (1. - stroke) * (1. - inner) * (1. - ambient))
+                * 255.
+                * style.opacity)
                 .round() as u32;
             bytes.extend(premultiply(color, alpha));
         }
@@ -39,11 +43,18 @@ pub(crate) fn raster(color: u32, active: bool) -> Vec<u8> {
 
 #[derive(Default)]
 pub struct Preview {
+    style: Settings,
     pub surface: Option<Halo>,
     submitted: Option<Point>,
 }
 
 impl Preview {
+    pub fn new(style: Settings) -> Self {
+        Self {
+            style,
+            ..Default::default()
+        }
+    }
     pub fn needs_commit(&self, point: Point) -> bool {
         self.submitted != Some(point) && !self.surface.as_ref().is_some_and(Halo::pending)
     }
@@ -59,8 +70,8 @@ impl Preview {
         let surface = match &mut self.surface {
             Some(surface) => surface,
             None => self.surface.insert(Halo::cursor(
-                SIDE,
-                &raster(Palette::Aurora.values()[0], false),
+                self.style.side(),
+                &raster(&self.style, self.style.idle, false),
             )?),
         };
         surface.move_cursor(point, received)?;
@@ -71,22 +82,24 @@ impl Preview {
 
 #[test]
 fn halo_is_centered_and_premultiplied() {
-    let bytes = raster(Palette::Aurora.values()[0], false);
+    let style = Settings::default();
+    let side = style.side();
+    let bytes = raster(&style, style.idle, false);
     let pixel =
-        |x: i32, y: i32| u32::from_ne_bytes(bytes.as_chunks::<4>().0[(y * SIDE + x) as usize]);
-    let center = SIDE / 2;
+        |x: i32, y: i32| u32::from_ne_bytes(bytes.as_chunks::<4>().0[(y * side + x) as usize]);
+    let center = side / 2;
     assert_eq!(pixel(0, 0), 0);
     assert_eq!(pixel(0, center), 0);
     assert_eq!(pixel(center, center) >> 24, 5);
     assert_eq!(
-        pixel(center + RADIUS - 2, center),
-        0xff000000 | Palette::Aurora.values()[0]
+        pixel(center + style.size / 2 - 2, center),
+        0xff000000 | style.idle
     );
-    assert!(pixel(center + RADIUS + 3, center) >> 24 > 0);
-    for y in 0..SIDE {
-        for x in 0..SIDE {
+    assert!(pixel(center + style.size / 2 + 3, center) >> 24 > 0);
+    for y in 0..side {
+        for x in 0..side {
             let p = pixel(x, y);
-            assert_eq!(p, pixel(SIDE - 1 - x, SIDE - 1 - y));
+            assert_eq!(p, pixel(side - 1 - x, side - 1 - y));
             assert!([0, 8, 16].iter().all(|shift| (p >> shift) & 255 <= p >> 24));
         }
     }

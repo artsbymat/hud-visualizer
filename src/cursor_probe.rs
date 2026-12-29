@@ -261,11 +261,10 @@ impl Tracker {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
 pub enum Mode {
     Probe,
     Compare,
-    Preview,
+    Preview(crate::cursor::Settings),
 }
 
 pub fn run(privacy: &Privacy, config: &Path, seconds: u64, mode: Mode) -> Result<()> {
@@ -300,11 +299,15 @@ pub fn run(privacy: &Privacy, config: &Path, seconds: u64, mode: Mode) -> Result
         let (x, y) = crate::position()?;
         Ok((x.saturating_sub(origin.0), y.saturating_sub(origin.1)))
     };
-    let mut preview = (mode == Mode::Preview).then(Preview::default);
+    let compare = matches!(mode, Mode::Compare);
+    let mut preview = match mode {
+        Mode::Preview(style) => Some(Preview::new(style)),
+        _ => None,
+    };
     if preview.is_some() && state.last.is_none() {
         return Err("no cursor metadata; check cursorpos permission and compositor support".into());
     }
-    let compare = mode == Mode::Compare;
+
     let initial = state
         .last
         .filter(|_| preview.is_none())

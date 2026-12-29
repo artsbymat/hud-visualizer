@@ -98,6 +98,12 @@ fn control_lifecycle() {
     for bad in [
         defaults.replace("history_rows = 3", "history_rows = 0"),
         defaults.replace("ripples = true", "ripples = 3"),
+        defaults.replace("size = 120", "size = 121"),
+        defaults.replace("thickness = 4", "thickness = 0"),
+        defaults.replace("opacity = 1.0", "opacity = nan"),
+        defaults.replace("primary", "#123"),
+        defaults.replace("circle", "star"),
+        defaults.replace("\"ripple\"", "\"bounce\""),
         defaults.replace("bottom-right", "outside"),
         defaults.replace("active", "cursor"),
         defaults.replace("active", ""),
