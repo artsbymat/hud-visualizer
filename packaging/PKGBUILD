@@ -1,6 +1,6 @@
 pkgname=hud-visualizer
 pkgver=0.0.0
-pkgrel=3
+pkgrel=4
 pkgdesc='Keyboard, mouse and cursor overlay for Hyprland'
 arch=('x86_64')
 depends=('dbus' 'glibc' 'gcc-libs' 'libxkbcommon' 'xkeyboard-config' 'ttf-dejavu')
@@ -8,7 +8,7 @@ makedepends=('cargo' 'pkgconf')
 checkdepends=('desktop-file-utils')
 optdepends=('xdg-utils: open configuration from the tray')
 source=("$pkgname-$pkgver.tar")
-sha256sums=('efb261ef41beb89a04f2d3c459153aa17fc8921fbafde2aae17cbb0d679d7add')
+sha256sums=('587be8e1ce0c58c11c1eb07ace52f4dca92630795d92ce8e9ff6f36327ac7501')
 
 build() {
     cd "$pkgname-$pkgver"
@@ -17,7 +17,7 @@ build() {
 
 check() {
     cd "$pkgname-$pkgver"
-    desktop-file-validate packaging/hud-visualizer.desktop
+    desktop-file-validate packaging/hud-visualizer.desktop packaging/hud-visualizer-preview.desktop
     cargo test --release --locked
 }
 
@@ -26,5 +26,6 @@ package() {
     install -Dm755 target/release/hudv "$pkgdir/usr/bin/hudv"
     install -Dm644 config/default.toml "$pkgdir/usr/share/$pkgname/default.toml"
     install -Dm644 packaging/hud-visualizer.desktop "$pkgdir/usr/share/applications/hud-visualizer.desktop"
+    install -Dm644 packaging/hud-visualizer-preview.desktop "$pkgdir/usr/share/applications/hud-visualizer-preview.desktop"
     install -Dm644 packaging/hud-visualizer.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/hud-visualizer.svg"
 }
