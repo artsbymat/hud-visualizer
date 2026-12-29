@@ -1,4 +1,5 @@
 use super::{Point, Result};
+use crate::benchmark::{timestamp, Timing};
 use std::{fs::File, io::Write, os::fd::AsFd};
 use std::{
     os::unix::fs::FileExt,
@@ -53,12 +54,12 @@ impl Dispatch<presentation::WpPresentation, ()> for State {
         }
     }
 }
-impl Dispatch<feedback::WpPresentationFeedback, u64> for State {
+impl Dispatch<feedback::WpPresentationFeedback, Timing> for State {
     fn event(
         state: &mut Self,
         _: &feedback::WpPresentationFeedback,
         event: feedback::Event,
-        sent: &u64,
+        sent: &Timing,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
@@ -136,6 +137,7 @@ impl Dispatch<layer::ZwlrLayerSurfaceV1, ()> for State {
     }
 }
 pub struct Halo {
+    writable_needed: bool,
     paced: bool,
     presentation: Option<presentation::WpPresentation>,
     queue: EventQueue<State>,
@@ -195,7 +197,7 @@ impl Halo {
         let (globals, mut queue) = registry_queue_init::<State>(&c)?;
         let q = &queue.handle();
         let presentation = if measure {
-            Some(globals.bind(q, 1..=1, ())?)
+            globals.bind(q, 1..=1, ()).ok()
         } else {
             None
         };
@@ -251,6 +253,7 @@ impl Halo {
         }
         let buffer = Self::buffer(&shm, q, width, height, &bytes)?;
         Ok(Self {
+            writable_needed: false,
             paced: hud.is_some(),
             presentation,
             queue,
@@ -303,16 +306,20 @@ impl Halo {
             true,
         )
     }
-    pub fn measure(&mut self, image: crate::render::Image, stamp: u64) -> Result<()> {
-        self.presentation
-            .as_ref()
-            .ok_or("missing presentation clock")?
-            .feedback(&self.surface, &self.queue.handle(), stamp);
-        self.replace(image)
+    pub fn measure(&mut self, image: crate::render::Image, stamp: Timing) -> Result<()> {
+        if let Some(presentation) = &self.presentation {
+            presentation.feedback(&self.surface, &self.queue.handle(), stamp);
+        }
+        self.replace(image)?;
+        self.state.feedback.commit(stamp, timestamp());
+        Ok(())
     }
-    pub fn report(&mut self, submitted: usize) -> Result<()> {
+    pub fn report(&mut self) -> Result<()> {
         self.queue.roundtrip(&mut self.state)?;
-        self.state.feedback.report(submitted);
+        if self.presentation.is_none() {
+            println!("presentation_feedback=unavailable");
+        }
+        self.state.feedback.report();
         println!("buffer_allocations={}", self.allocations);
         Ok(())
     }
@@ -356,11 +363,38 @@ impl Halo {
     pub fn display(&self) -> impl AsFd + '_ {
         self.queue.as_fd()
     }
-    pub fn read_ready(&mut self) -> Result<()> {
-        if let Some(guard) = self.queue.prepare_read() {
-            guard.read()?;
+    pub fn interests(&self) -> rustix::event::PollFlags {
+        use rustix::event::PollFlags;
+        if self.writable_needed {
+            PollFlags::IN | PollFlags::OUT
+        } else {
+            PollFlags::IN
         }
-        self.queue.dispatch_pending(&mut self.state)?;
+    }
+    fn flush(&mut self) -> Result<()> {
+        self.writable_needed = match self.queue.flush() {
+            Ok(()) => false,
+            Err(wayland_client::backend::WaylandError::Io(e))
+                if e.kind() == std::io::ErrorKind::WouldBlock =>
+            {
+                true
+            }
+            Err(e) => return Err(e.into()),
+        };
+        Ok(())
+    }
+    pub fn dispatch(&mut self, events: rustix::event::PollFlags) -> Result<()> {
+        use rustix::event::PollFlags;
+        if events.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL) {
+            return Err("display disconnected".into());
+        }
+        if events.contains(PollFlags::IN) {
+            if let Some(guard) = self.queue.prepare_read() {
+                guard.read()?;
+            }
+            self.queue.dispatch_pending(&mut self.state)?;
+        }
+        self.flush()?;
         if self.state.closed {
             return Err("layer closed".into());
         }
@@ -374,7 +408,11 @@ impl Halo {
         self.surface.attach(Some(&self.buffer.object), 0, 0);
         self.surface.damage(0, 0, i32::MAX, i32::MAX);
         self.surface.commit();
-        self.queue.roundtrip(&mut self.state)?;
+        if self.paced {
+            self.flush()?;
+        } else {
+            self.queue.roundtrip(&mut self.state)?;
+        }
         if self.state.closed {
             return Err("layer closed".into());
         }

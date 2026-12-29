@@ -1,7 +1,6 @@
 use crate::activity::{Face, Frame};
 use std::time::{Duration, Instant};
 
-const TICK: Duration = Duration::from_nanos(16_666_667);
 const FADE: Duration = Duration::from_millis(180);
 #[derive(Clone, Copy)]
 struct Transition {
@@ -101,7 +100,8 @@ impl Motion {
             || self.keys.iter().any(|(_, t)| t.moving(now))
             || self.expires.is_some_and(|end| now >= end);
         self.next = if moving {
-            Some(now + TICK)
+            // The outstanding surface callback gates the next animation step.
+            Some(now)
         } else {
             self.expires
         };

@@ -330,8 +330,8 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         }
         let display_index = fds.len();
         let display = panel.as_ref().map(Halo::display);
-        if let Some(fd) = &display {
-            fds.push(PollFd::new(fd, PollFlags::IN));
+        if let (Some(fd), Some(surface)) = (&display, &panel) {
+            fds.push(PollFd::new(fd, surface.interests()));
         }
         let device_start = fds.len();
         fds.extend(devices.iter().map(|d| PollFd::new(d, PollFlags::IN)));
@@ -344,14 +344,6 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             .map(|end: Instant| Timespec::try_from(end.saturating_duration_since(Instant::now())))
             .transpose()?;
         poll(&mut fds, timeout.as_ref())?;
-        if display.is_some() && !fds[display_index].revents().is_empty() {
-            drop(fds);
-            drop(display);
-            if let Some(surface) = panel.as_mut() {
-                surface.read_ready()?;
-            }
-            continue;
-        }
         if live && !fds[2].revents().is_empty() {
             drop(fds);
             let m = monitor.as_mut().ok_or("session monitor unavailable")?;
@@ -418,6 +410,11 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         let ready: Vec<_> = fds.iter().map(|fd| fd.revents()).collect();
         drop(fds);
         drop(display);
+        if let Some(surface) = panel.as_mut() {
+            if !ready[display_index].is_empty() {
+                surface.dispatch(ready[display_index])?;
+            }
+        }
         let mut clear = false;
         let mut push = |frame: Frame| {
             clear |= frame.faces.is_empty();
