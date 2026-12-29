@@ -1,4 +1,7 @@
-use crate::Result;
+use crate::{
+    layout::{Layout, Modifier},
+    Result,
+};
 use evdev::{
     Device, EventSummary as E, InputEvent, KeyCode as K, RelativeAxisCode as R,
     SynchronizationCode as S,
@@ -11,42 +14,57 @@ pub enum Face {
     Super,
     Shift,
     Alt,
-    Key(&'static str),
+    Key(u16),
     Mouse(usize),
     Scroll(&'static str),
 }
 #[derive(Default)]
-pub struct State {
-    mods: [bool; 8],
+struct State {
+    mods: Vec<(K, Modifier)>,
+    held: Vec<Face>,
     wheel: [i64; 2],
     legacy: [i64; 2],
     fine: [Option<i64>; 2],
     dropped: bool,
 }
+
+#[derive(Default, Clone, PartialEq, Debug)]
+pub struct Frame {
+    pub faces: Vec<Face>,
+    pub pressed: Vec<Face>,
+    pub repeats: u16,
+}
+impl Frame {
+    pub fn preview(faces: Vec<Face>) -> Self {
+        Self {
+            faces,
+            ..Self::default()
+        }
+    }
+    pub fn deadline(&self, now: std::time::Instant, ms: u64) -> Option<std::time::Instant> {
+        self.pressed
+            .is_empty()
+            .then(|| now + std::time::Duration::from_millis(ms))
+    }
+}
 #[derive(Default)]
 pub struct Activity {
-    pub states: Vec<State>,
+    states: Vec<State>,
+    pub layout: Layout,
+    frame: Frame,
 }
-fn letter(code: u16) -> Option<&'static str> {
-    let (start, row): (_, &[_]) = match code {
-        2..=11 => (2, &["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]),
-        16..=25 => (16, &["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"]),
-        30..=38 => (30, &["A", "S", "D", "F", "G", "H", "J", "K", "L"]),
-        44..=50 => (44, &["Z", "X", "C", "V", "B", "N", "M"]),
-        _ => return None,
-    };
-    row.get(usize::from(code - start)).copied()
+const MOD_FACES: [Face; 4] = [Face::Ctrl, Face::Super, Face::Shift, Face::Alt];
+impl Modifier {
+    fn face(self) -> Option<Face> {
+        match self {
+            Self::Ctrl => Some(Face::Ctrl),
+            Self::Super => Some(Face::Super),
+            Self::Shift => Some(Face::Shift),
+            Self::Alt => Some(Face::Alt),
+            Self::Level => None,
+        }
+    }
 }
-const MODS: [K; 8] = [
-    K::KEY_LEFTCTRL,
-    K::KEY_RIGHTCTRL,
-    K::KEY_LEFTMETA,
-    K::KEY_RIGHTMETA,
-    K::KEY_LEFTSHIFT,
-    K::KEY_RIGHTSHIFT,
-    K::KEY_LEFTALT,
-    K::KEY_RIGHTALT,
-];
 const BUTTONS: [K; 5] = [
     K::BTN_LEFT,
     K::BTN_RIGHT,
@@ -67,50 +85,110 @@ pub fn needs_check(event: InputEvent) -> bool {
     )
 }
 impl Activity {
-    pub fn feed(
-        &mut self,
-        id: usize,
-        e: InputEvent,
-        keyboard: bool,
-        mouse: bool,
-    ) -> Option<Vec<Face>> {
+    pub fn reset(&mut self, count: usize) {
+        self.states.clear();
+        self.states.resize_with(count, Default::default);
+        self.frame = Frame::default();
+    }
+    fn held(&self, face: Face) -> bool {
+        self.states
+            .iter()
+            .any(|d| d.mods.iter().any(|(_, m)| m.face() == Some(face)) || d.held.contains(&face))
+    }
+    fn refresh(&mut self) -> Option<Frame> {
+        self.frame.pressed = self
+            .frame
+            .faces
+            .iter()
+            .copied()
+            .filter(|f| self.held(*f))
+            .collect();
+        Some(self.frame.clone())
+    }
+    pub fn feed(&mut self, id: usize, e: InputEvent, keyboard: bool, mouse: bool) -> Option<Frame> {
         let d = self.states.get_mut(id)?;
         if d.dropped {
             if matches!(e.destructure(), E::Synchronization(_, S::SYN_REPORT, _)) {
-                d.dropped = false;
+                d.dropped = false
             }
             return None;
         }
         let action = match e.destructure() {
             E::Synchronization(_, S::SYN_DROPPED, _) => {
-                *d = State {
-                    dropped: true,
-                    ..Default::default()
-                };
-                return Some(vec![]);
+                self.reset(self.states.len());
+                self.states[id].dropped = true;
+                return Some(Frame::default());
             }
             E::Key(_, k, v) => {
-                if let Some(index) = MODS.iter().position(|m| *m == k) {
-                    d.mods[index] = v != 0;
-                    if !keyboard || v != 1 || index >= 7 {
+                if let Some(modifier) = self.layout.modifier(k) {
+                    if !keyboard || !matches!(v, 0 | 1) {
                         return None;
                     }
+                    let held = d.mods.iter().position(|(code, _)| *code == k);
+                    if v == 0 {
+                        d.mods.remove(held?);
+                        if self.frame.faces.contains(&modifier.face()?) {
+                            return self.refresh();
+                        }
+                        return None;
+                    }
+                    if held.is_some() {
+                        return None;
+                    }
+                    d.mods.push((k, modifier));
+                    modifier.face()?;
                     None
-                } else if v != 1 {
-                    return None;
-                } else if let Some(index) = BUTTONS.iter().position(|b| *b == k) {
-                    if !mouse {
-                        return None;
-                    }
-                    Some(Face::Mouse(index))
-                } else if keyboard {
-                    let held = |i: usize| self.states.iter().any(|d| d.mods[i]);
-                    if held(7) || !(held(0) || held(1) || held(2) || held(3) || held(6)) {
-                        return None;
-                    }
-                    Some(Face::Key(letter(k.0)?))
                 } else {
-                    return None;
+                    let face = if let Some(index) = BUTTONS.iter().position(|b| *b == k) {
+                        if !mouse {
+                            return None;
+                        }
+                        Face::Mouse(index)
+                    } else if keyboard
+                        && matches!(k.0,1..=28|30..=41|43..=53|57|59..=68|86..=88|96|103|105|106|108|111)
+                    {
+                        Face::Key(k.0)
+                    } else {
+                        return None;
+                    };
+                    if v == 0 {
+                        let slot = d.held.iter().position(|item| *item == face)?;
+                        d.held.remove(slot);
+                        return if self.frame.faces.contains(&face) {
+                            self.refresh()
+                        } else {
+                            None
+                        };
+                    }
+                    if matches!(face, Face::Key(_))
+                        && (self
+                            .states
+                            .iter()
+                            .any(|d| d.mods.iter().any(|(_, m)| *m == Modifier::Level))
+                            || !(self.held(Face::Ctrl)
+                                || self.held(Face::Super)
+                                || self.held(Face::Alt)))
+                    {
+                        return None;
+                    }
+                    if v == 2 {
+                        if !self.states[id].held.contains(&face)
+                            || self.frame.faces.last() != Some(&face)
+                            || !matches!(face, Face::Key(_))
+                        {
+                            return None;
+                        }
+                        self.frame.repeats = self.frame.repeats.saturating_add(1);
+                        return self.refresh();
+                    }
+                    if v != 1 {
+                        return None;
+                    }
+                    let held = &mut self.states[id].held;
+                    if !held.contains(&face) {
+                        held.push(face)
+                    }
+                    Some(face)
                 }
             }
             E::RelativeAxis(_, axis, v) if mouse => {
@@ -145,20 +223,29 @@ impl Activity {
             }
             _ => return None,
         };
-        let held = |i: usize| self.states.iter().any(|d| d.mods[i]);
-        let mut faces = vec![];
+        let mut faces = Vec::new();
         if keyboard {
-            for (i, face) in [Face::Ctrl, Face::Super, Face::Shift, Face::Alt]
-                .into_iter()
-                .enumerate()
-            {
-                if held(i * 2) || (i != 3 && held(i * 2 + 1)) {
-                    faces.push(face)
-                }
-            }
+            faces.extend(MOD_FACES.into_iter().filter(|f| self.held(*f)))
         }
-        faces.extend(action);
-        Some(faces)
+        if let Some(next) = action {
+            if matches!(next, Face::Key(_)) {
+                faces.extend(
+                    self.frame
+                        .faces
+                        .iter()
+                        .copied()
+                        .filter(|f| matches!(f, Face::Key(_)) && *f != next && self.held(*f))
+                        .take(2),
+                );
+            }
+            faces.push(next)
+        }
+        self.frame = Frame {
+            faces,
+            pressed: Vec::new(),
+            repeats: 1,
+        };
+        self.refresh()
     }
 }
 pub fn devices(keyboard: bool, mouse: bool) -> Result<Vec<Device>> {
@@ -209,15 +296,16 @@ mod tests {
     fn privacy_and_devices() {
         let mut a = Activity {
             states: vec![State::default(), State::default()],
+            ..Default::default()
         };
-        let mut key = |id, k, v| a.feed(id, event(1, k, v), true, true);
+        let mut key = |id, k, v| a.feed(id, event(1, k, v), true, true).map(|f| f.faces);
         assert_eq!(key(0, 30, 1), None);
         key(0, 42, 1);
         assert_eq!(key(1, 30, 1), None);
         key(1, 29, 1);
         assert_eq!(
             key(0, 30, 1),
-            Some(vec![Face::Ctrl, Face::Shift, Face::Key("A")])
+            Some(vec![Face::Ctrl, Face::Shift, Face::Key(30)])
         );
         key(1, 100, 1);
         assert_eq!(key(0, 30, 1), None);
@@ -225,35 +313,81 @@ mod tests {
             key(1, 272, 1),
             Some(vec![Face::Ctrl, Face::Shift, Face::Mouse(0)])
         );
-        assert_eq!(a.feed(1, event(0, 3, 0), true, true), Some(vec![]));
+        assert_eq!(
+            a.feed(1, event(0, 3, 0), true, true),
+            Some(Frame::default())
+        );
         assert_eq!(a.feed(0, event(1, 30, 1), true, true), None);
     }
     #[test]
     fn mouse_switch_and_repeats() {
         let mut a = Activity {
             states: vec![State::default()],
+            ..Default::default()
         };
         for i in 0..5 {
             let press = event(1, 272 + i, 1);
             assert_eq!(a.feed(0, press, true, false), None);
             assert_eq!(
-                a.feed(0, press, false, true),
+                a.feed(0, press, false, true).map(|f| f.faces),
                 Some(vec![Face::Mouse(i.into())])
             );
-            assert_eq!(a.feed(0, event(1, 272 + i, 0), false, true), None);
+            assert!(a.feed(0, event(1, 272 + i, 0), false, true).is_some());
+            assert!(a.frame.pressed.is_empty());
         }
         a.feed(0, event(1, 29, 1), true, true);
         assert_eq!(a.feed(0, event(1, 30, 2), true, true), None);
-        a.states.clear();
-        a.states.push(State::default());
+        a.reset(1);
         assert_eq!(a.feed(0, event(1, 30, 1), true, true), None);
+    }
+    #[test]
+    fn hold_until_last_device_releases() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let mut a = Activity::default();
+        a.reset(2);
+        let mut key = |id, k, v| a.feed(id, event(1, k, v), true, true);
+        key(0, 29, 1);
+        key(1, 29, 1);
+        key(1, 30, 1);
+        let repeated = key(1, 30, 2).unwrap();
+        assert_eq!(repeated.repeats, 2);
+        assert_eq!(repeated.pressed, vec![Face::Ctrl, Face::Key(30)]);
+        assert_eq!(repeated.deadline(now, 1500), None);
+        key(1, 29, 0);
+        let released = key(1, 30, 0).unwrap();
+        assert_eq!(released.pressed, vec![Face::Ctrl]);
+        assert_eq!(released.deadline(now, 1500), None);
+        let up = key(0, 29, 0).unwrap();
+        assert_eq!(
+            up.deadline(now, 1500),
+            Some(now + Duration::from_millis(1500))
+        );
+        assert!(key(1, 30, 1).is_none());
+        assert!(key(1, 30, 0).is_none());
+    }
+    #[test]
+    fn simultaneous_actions_and_reset() {
+        let mut a = Activity::default();
+        a.reset(1);
+        for code in [125, 42, 5, 57] {
+            a.feed(0, event(1, code, 1), true, true);
+        }
+        assert_eq!(
+            a.frame.pressed,
+            vec![Face::Super, Face::Shift, Face::Key(5), Face::Key(57)]
+        );
+        a.reset(1);
+        assert_eq!(a.frame, Frame::default());
+        assert_eq!(a.feed(0, event(1, 5, 2), true, true), None);
     }
     #[test]
     fn scroll() {
         let mut a = Activity {
             states: vec![State::default()],
+            ..Default::default()
         };
-        let mut send = |t, c, v| a.feed(0, event(t, c, v), true, true);
+        let mut send = |t, c, v| a.feed(0, event(t, c, v), true, true).map(|f| f.faces);
         send(1, 29, 1);
         send(2, 8, 1);
         send(2, 11, 60);

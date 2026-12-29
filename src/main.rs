@@ -1,6 +1,8 @@
 mod activity;
 mod daemon;
 mod input;
+mod layout;
+mod motion;
 mod render;
 mod session;
 mod surface;

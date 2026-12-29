@@ -1,5 +1,7 @@
 use crate::{
-    activity::{self, Activity, Face},
+    activity::{self, Activity, Face, Frame},
+    layout::Layout,
+    motion::Motion,
     render,
     session::{self, Access, Monitor, Privacy},
     surface::Halo,
@@ -52,6 +54,8 @@ struct Settings {
     animation: Animation,
     #[serde(default)]
     privacy: Privacy,
+    #[serde(default)]
+    theme: render::Theme,
 }
 fn config_dir() -> Result<PathBuf> {
     let base = env::var_os("XDG_CONFIG_HOME")
@@ -248,8 +252,13 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
     let mut controls = Controls::default();
     let mut devices = Vec::new();
     let mut activity = Activity::default();
+    activity.layout = if live {
+        Layout::default()
+    } else {
+        Layout::preview()
+    };
     let mut panel: Option<Halo> = None;
-    let mut expires = None;
+    let mut motion: Option<Motion> = None;
     let mut font = None;
     let mut reset = true;
     let mut failed = false;
@@ -258,9 +267,9 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         let (kb, mouse) = controls.enabled(&cfg);
         if reset {
             panel = None;
-            expires = None;
+            motion = None;
             devices.clear();
-            activity.states.clear();
+            activity.reset(0);
             denied = false;
             if let Some(m) = &monitor {
                 access = m.access(&cfg.privacy);
@@ -273,7 +282,12 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                         eprintln!("input unavailable, check device access")
                     }
                 }
-                activity.states.resize_with(devices.len(), Default::default);
+                activity.reset(devices.len());
+                if kb {
+                    activity
+                        .layout
+                        .refresh(monitor.as_ref().and_then(Monitor::keyboards))
+                }
             }
             reset = false;
         }
@@ -286,17 +300,15 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         }
         let device_start = fds.len();
         fds.extend(devices.iter().map(|d| PollFd::new(d, PollFlags::IN)));
-        let timeout = expires
+        let timeout = motion
+            .as_ref()
+            .and_then(|m| m.next)
             .into_iter()
             .chain(reload_at)
             .min()
             .map(|end: Instant| Timespec::try_from(end.saturating_duration_since(Instant::now())))
             .transpose()?;
         poll(&mut fds, timeout.as_ref())?;
-        if expires.is_some_and(|end| Instant::now() >= end) {
-            panel = None;
-            expires = None;
-        }
         if live && !fds[2].revents().is_empty() {
             drop(fds);
             let m = monitor.as_mut().ok_or("session monitor unavailable")?;
@@ -365,11 +377,11 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                     reset = false;
                     format!(
                         "paused={} profile={:?} keyboard={kb} mouse={mouse} capture={} visible={} \
-                         cursor=blocked session={access:?} input_unavailable={denied} reload_error={failed}",
+                         cursor=blocked session={access:?} input_unavailable={denied} reload_error={failed} xkb={}",
                         controls.paused,
                         controls.profile.unwrap_or(cfg.profile),
                         live && !devices.is_empty(),
-                        panel.is_some()
+                        panel.is_some(), activity.layout.mapped()
                     )
                 }
                 "v1 stop" => {
@@ -394,12 +406,12 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                 }
                 "v1 preview" => {
                     reset = false;
-                    show = Some(match (kb, mouse) {
+                    show = Some(Frame::preview(match (kb, mouse) {
                         (true, true) => vec![Face::Ctrl, Face::Scroll("Up")],
-                        (true, false) => vec![Face::Super, Face::Shift, Face::Key("4")],
+                        (true, false) => vec![Face::Super, Face::Shift, Face::Key(5)],
                         (false, true) => vec![Face::Mouse(0)],
                         _ => vec![],
-                    });
+                    }));
                     "ok".into()
                 }
                 _ => match controls.update(&cfg, &command) {
@@ -412,9 +424,9 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             };
             if reset {
                 panel = None;
-                expires = None;
+                motion = None;
                 devices.clear();
-                activity.states.clear();
+                activity.reset(0);
             }
             reply = Some((stream, message));
         } else {
@@ -444,8 +456,8 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                                 }
                                 verified = true;
                             }
-                            if let Some(faces) = activity.feed(index, event, kb, mouse) {
-                                show = Some(faces)
+                            if let Some(frame) = activity.feed(index, event, kb, mouse) {
+                                show = Some(frame)
                             }
                         }
                     }
@@ -461,25 +473,45 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                 continue;
             }
         }
-        if let Some(faces) = show {
-            if let Some(m) = &mut monitor {
-                if m.drain()? || m.access(&cfg.privacy) != Access::Allowed {
-                    if let Some((mut stream, _)) = reply {
-                        let _ = stream.write_all(b"error: session changed");
-                    }
-                    reset = true;
-                    continue;
-                }
-            }
-            if faces.is_empty() {
+        let now = Instant::now();
+        if let Some(frame) = show {
+            if frame.faces.is_empty() {
                 panel = None;
-                expires = None;
+                motion = None
             } else {
+                motion = Some(Motion::begin(
+                    frame,
+                    motion.as_ref(),
+                    now,
+                    cfg.animation.display_duration,
+                ))
+            }
+        }
+        if let Some(current) = motion.as_mut().filter(|m| m.next.is_some_and(|t| t <= now)) {
+            if !current.advance(now) {
+                panel = None;
+                motion = None;
+            } else {
+                if let Some(m) = &mut monitor {
+                    if m.drain()? || m.access(&cfg.privacy) != Access::Allowed {
+                        if let Some((mut stream, _)) = reply {
+                            let _ = stream.write_all(b"error: session changed");
+                        }
+                        reset = true;
+                        continue;
+                    }
+                }
                 let rendered = (|| -> Result<()> {
                     if font.is_none() {
                         font = Some(render::font()?)
                     }
-                    let image = render::draw(font.as_ref().ok_or("font unavailable")?, &faces);
+                    let image = render::draw(
+                        font.as_ref().ok_or("font unavailable")?,
+                        current,
+                        &activity.layout,
+                        cfg.theme.name,
+                        now,
+                    );
                     if let Some(existing) = panel.as_mut() {
                         existing.replace(image)?
                     } else {
@@ -487,18 +519,13 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                     }
                     Ok(())
                 })();
-                match rendered {
-                    Ok(()) => {
-                        expires = Some(
-                            Instant::now() + Duration::from_millis(cfg.animation.display_duration),
-                        )
-                    }
-                    Err(e) => {
-                        if let Some((_, message)) = &mut reply {
-                            *message = "error: Wayland or font unavailable".into()
-                        } else {
-                            return Err(e);
-                        }
+                if let Err(e) = rendered {
+                    panel = None;
+                    motion = None;
+                    if let Some((_, message)) = &mut reply {
+                        *message = "error: Wayland or font unavailable".into()
+                    } else {
+                        return Err(e);
                     }
                 }
             }

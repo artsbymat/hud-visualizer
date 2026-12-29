@@ -141,6 +141,9 @@ impl Monitor {
             .file_name()
             .is_some_and(|s| s.as_encoded_bytes() == name.to_bytes())
     }
+    pub fn keyboards(&self) -> Option<crate::layout::Devices> {
+        query(&self.socket, b"j/devices").ok()
+    }
     pub fn access(&self, privacy: &Privacy) -> Access {
         match fs::read_to_string(&self.session) {
             Ok(text) if active(&text) => check(&self.socket, privacy).unwrap_or(Access::Unknown),
@@ -172,6 +175,8 @@ fn transition(prefix: &mut Vec<u8>, bytes: &[u8]) -> bool {
                     prefix.as_slice(),
                     b"activewindow"
                         | b"activewindowv2"
+                        | b"activelayout"
+                        | b"configreloaded"
                         | b"focusedmon"
                         | b"sessionlock"
                         | b"locked"
@@ -191,7 +196,12 @@ fn transition(prefix: &mut Vec<u8>, bytes: &[u8]) -> bool {
 pub fn probe(privacy: &Privacy) -> Result<()> {
     let changes = inotify::init(inotify::CreateFlags::CLOEXEC)?;
     let monitor = Monitor::connect(&changes)?;
-    println!("session={:?}", monitor.access(privacy));
+    let access = monitor.access(privacy);
+    let mut layout = crate::layout::Layout::default();
+    if access == Access::Allowed {
+        layout.refresh(monitor.keyboards());
+    }
+    println!("session={access:?} xkb={}", layout.mapped());
     Ok(())
 }
 
