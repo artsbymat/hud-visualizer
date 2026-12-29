@@ -329,6 +329,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                 }
                 activity.reset(devices.len());
                 if kb {
+                    activity.sync_caps(&devices);
                     activity
                         .layout
                         .refresh(monitor.as_ref().and_then(Monitor::keyboards))

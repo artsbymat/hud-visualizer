@@ -3,6 +3,12 @@ use serde::Deserialize;
 use xkbcommon::xkb::{self, keysyms as sym};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+pub struct LetterModifiers {
+    pub shift: bool,
+    pub caps: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Modifier {
     Ctrl,
     Super,
@@ -40,11 +46,11 @@ pub enum Labels {
 pub struct Layout {
     pub labels: Labels,
     source: Option<Keyboard>,
-    states: Option<[xkb::State; 2]>,
+    states: Option<[xkb::State; 4]>,
 }
 
 impl Keyboard {
-    fn compile(&self) -> Option<[xkb::State; 2]> {
+    fn compile(&self) -> Option<[xkb::State; 4]> {
         if self.layout.is_empty()
             || [&self.layout, &self.variant, &self.model, &self.options]
                 .iter()
@@ -70,11 +76,14 @@ impl Keyboard {
             return None;
         }
         let shift = 1u32.checked_shl(map.mod_get_index(xkb::MOD_NAME_SHIFT))?;
-        Some([0, shift].map(|mask| {
-            let mut state = xkb::State::new(&map);
-            state.update_mask(mask, 0, 0, 0, 0, group);
-            state
-        }))
+        let caps = 1u32.checked_shl(map.mod_get_index(xkb::MOD_NAME_CAPS))?;
+        Some(
+            [(0, 0), (shift, 0), (0, caps), (shift, caps)].map(|(mask, locked)| {
+                let mut state = xkb::State::new(&map);
+                state.update_mask(mask, 0, locked, 0, 0, group);
+                state
+            }),
+        )
     }
 }
 impl Layout {
@@ -127,7 +136,15 @@ impl Layout {
             _ => None,
         }
     }
-    pub fn legends(&self, code: u16) -> (String, Option<char>) {
+    pub fn toggles_caps(&self, key: K) -> bool {
+        self.states.as_ref().is_some_and(|states| {
+            states[0]
+                .key_get_one_sym(xkb::Keycode::new(u32::from(key.0) + 8))
+                .raw()
+                == sym::KEY_Caps_Lock
+        })
+    }
+    pub fn legends(&self, code: u16, modifiers: Option<LetterModifiers>) -> (String, Option<char>) {
         if matches!(self.labels, Labels::Symbol) {
             let symbol = match code {
                 14 => Some("⌫"),
@@ -201,6 +218,12 @@ impl Layout {
                     .filter(|c| !c.is_control() && !c.is_whitespace())
             };
             if let Some(base) = glyph(&states[0]) {
+                if let Some(modifiers) = modifiers.filter(|_| base.is_alphabetic()) {
+                    let index = usize::from(modifiers.shift) + 2 * usize::from(modifiers.caps);
+                    if let Some(letter) = glyph(&states[index]) {
+                        return (letter.to_string(), None);
+                    }
+                }
                 let label = base.to_uppercase().to_string();
                 let shifted = glyph(&states[1]).filter(|c| *c != base && c.to_string() != label);
                 return (label, shifted);
@@ -224,6 +247,8 @@ mod tests {
                 ..Default::default()
             }],
         }));
+        assert!(!layout.toggles_caps(K::KEY_CAPSLOCK));
+        assert!(layout.toggles_caps(K::KEY_LEFTCTRL));
         assert_eq!(layout.modifier(K::KEY_CAPSLOCK), Some(Modifier::Ctrl));
         assert_eq!(layout.modifier(K::KEY_LEFTCTRL), None);
         assert_eq!(layout.modifier(K::KEY_LEFTALT), Some(Modifier::Level));
@@ -242,11 +267,11 @@ mod tests {
             })
         };
         layout.refresh(keyboards(0));
-        assert_eq!(layout.legends(21), ("Y".into(), None));
-        assert_eq!(layout.legends(5), ("4".into(), Some('$')));
+        assert_eq!(layout.legends(21, None), ("Y".into(), None));
+        assert_eq!(layout.legends(5, None), ("4".into(), Some('$')));
         layout.refresh(keyboards(1));
-        assert_eq!(layout.legends(21), ("Z".into(), None));
+        assert_eq!(layout.legends(21, None), ("Z".into(), None));
         layout.refresh(keyboards(3));
-        assert_eq!(layout.legends(21), ("K21".into(), None));
+        assert_eq!(layout.legends(21, None), ("K21".into(), None));
     }
 }

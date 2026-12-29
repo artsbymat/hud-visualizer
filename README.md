@@ -57,7 +57,7 @@ Copy [config/default.toml](config/default.toml) to `$XDG_CONFIG_HOME/hud-visuali
 | keyboard.labels | hybrid, text or symbol |
 | keyboard.history_rows | 1–3, newest nearest the anchor |
 | animation.display_duration | 100–10000 milliseconds after release |
-| privacy.allow_plain_keys | Defaults to false. Set to true with keyboard.mode set to `keyboard` or `history` to show letters, digits, punctuation, editing and keypad keys. Shortcut mode always filters plain typing. AltGr combinations remain suppressed. |
+| privacy.allow_plain_keys | Defaults to false. Set to true with keyboard.mode set to `keyboard` or `history` to show letters, digits, punctuation, editing and keypad keys. Letter case follows the XKB layout, Shift and Caps Lock at key press. Shortcut mode always filters plain typing. AltGr combinations remain suppressed. |
 | privacy.excluded_apps | Array of exact, case-sensitive Hyprland classes. Unknown focus suppresses capture when exclusions are configured. |
 | theme.name | aurora, monochrome, midnight, frost or the name of a file under `themes/` beside the config, without its .toml suffix |
 

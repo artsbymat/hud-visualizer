@@ -279,7 +279,7 @@ fn draw(
                 ink,
             ),
             Face::Key(code) => {
-                let (label, shift) = layout.legends(code);
+                let (label, shift) = layout.legends(code, frame.modifiers(code));
                 if let Some(c) = shift {
                     canvas.text(font, &c.to_string(), [cx, y + 13, 24], 14., ink)
                 }

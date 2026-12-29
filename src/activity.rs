@@ -1,9 +1,9 @@
 use crate::{
-    layout::{Layout, Modifier},
+    layout::{Layout, LetterModifiers, Modifier},
     Result,
 };
 use evdev::{
-    Device, EventSummary as E, InputEvent, KeyCode as K, RelativeAxisCode as R,
+    Device, EventSummary as E, InputEvent, KeyCode as K, LedCode, RelativeAxisCode as R,
     SynchronizationCode as S,
 };
 use std::{fs, io};
@@ -33,8 +33,15 @@ pub struct Frame {
     pub faces: Vec<Face>,
     pub pressed: Vec<Face>,
     pub repeats: u16,
+    pub letters: Vec<(u16, LetterModifiers)>,
 }
 impl Frame {
+    pub fn modifiers(&self, code: u16) -> Option<LetterModifiers> {
+        self.letters
+            .iter()
+            .find(|(key, _)| *key == code)
+            .map(|(_, mods)| *mods)
+    }
     pub fn preview(faces: Vec<Face>) -> Self {
         Self {
             faces,
@@ -74,6 +81,7 @@ impl Mode {
 pub struct Activity {
     pub mode: Mode,
     pub allow_plain_keys: bool,
+    caps: bool,
     states: Vec<State>,
     pub layout: Layout,
     frame: Frame,
@@ -111,9 +119,20 @@ pub fn needs_check(event: InputEvent) -> bool {
 }
 impl Activity {
     pub fn reset(&mut self, count: usize) {
+        self.caps = false;
         self.states.clear();
         self.states.resize_with(count, Default::default);
         self.frame = Frame::default();
+    }
+    pub fn sync_caps(&mut self, devices: &[Device]) {
+        self.caps = devices
+            .iter()
+            .filter(|d| {
+                d.supported_leds()
+                    .is_some_and(|leds| leds.contains(LedCode::LED_CAPSL))
+            })
+            .find_map(|d| d.get_led_state().ok())
+            .is_some_and(|leds| leds.contains(LedCode::LED_CAPSL));
     }
     fn held(&self, face: Face) -> bool {
         self.states
@@ -144,7 +163,14 @@ impl Activity {
                 self.states[id].dropped = true;
                 return Some(Frame::default());
             }
+            E::Led(_, LedCode::LED_CAPSL, value) if keyboard => {
+                self.caps = value != 0;
+                return None;
+            }
             E::Key(_, k, v) => {
+                if keyboard && v == 1 && self.layout.toggles_caps(k) {
+                    self.caps = !self.caps;
+                }
                 if let Some(modifier) = self.layout.modifier(k) {
                     if !keyboard || !matches!(v, 0 | 1) {
                         return None;
@@ -281,7 +307,23 @@ impl Activity {
             }
             faces.push(next)
         }
+        let mut letters = std::mem::take(&mut self.frame.letters);
+        letters.retain(|(code, _)| {
+            faces.contains(&Face::Key(*code)) && action != Some(Face::Key(*code))
+        });
+        if let Some(Face::Key(code)) = action {
+            if self.allow_plain_keys && !matches!(self.mode, Mode::Shortcut) {
+                letters.push((
+                    code,
+                    LetterModifiers {
+                        shift: self.held(Face::Shift),
+                        caps: self.caps,
+                    },
+                ));
+            }
+        }
         self.frame = Frame {
+            letters,
             faces,
             pressed: Vec::new(),
             repeats: 1,
@@ -332,6 +374,42 @@ mod tests {
     use super::*;
     fn event(t: u16, c: u16, v: i32) -> InputEvent {
         InputEvent::new(t, c, v)
+    }
+    #[test]
+    fn case_is_fixed_at_press_across_devices_and_releases() {
+        let mut a = Activity {
+            layout: Layout::preview(),
+            mode: Mode::History,
+            allow_plain_keys: true,
+            ..Default::default()
+        };
+        a.reset(2);
+        let send =
+            |a: &mut Activity, id, code, value| a.feed(id, event(1, code, value), true, false);
+        let label =
+            |a: &Activity, frame: &Frame, code| a.layout.legends(code, frame.modifiers(code)).0;
+        let lower = send(&mut a, 0, 30, 1).unwrap();
+        send(&mut a, 1, 42, 1);
+        let both = send(&mut a, 0, 31, 1).unwrap();
+        assert_eq!(label(&a, &both, 30), "a");
+        assert_eq!(label(&a, &both, 31), "S");
+        let released = send(&mut a, 1, 42, 0).unwrap();
+        assert_eq!(label(&a, &released, 31), "S");
+        send(&mut a, 0, 30, 0);
+        send(&mut a, 0, 31, 0);
+        send(&mut a, 1, 58, 1);
+        send(&mut a, 1, 58, 0);
+        assert!(a.caps);
+        a.feed(1, event(17, 1, 1), true, false);
+        let caps = send(&mut a, 0, 30, 1).unwrap();
+        assert_eq!(label(&a, &caps, 30), "A");
+        send(&mut a, 0, 30, 0);
+        send(&mut a, 1, 54, 1);
+        let inverted = send(&mut a, 0, 30, 1).unwrap();
+        assert_eq!(label(&a, &inverted, 30), "a");
+        assert_eq!(label(&a, &lower, 30), "a");
+        a.feed(1, event(17, 1, 0), true, false);
+        assert!(!a.caps);
     }
     #[test]
     fn plain_keys_require_permission_and_a_non_shortcut_mode() {

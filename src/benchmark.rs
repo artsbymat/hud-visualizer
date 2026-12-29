@@ -146,6 +146,7 @@ pub fn run(seconds: u64) -> Result<()> {
                     faces: vec![Face::Ctrl, Face::Shift, key],
                     pressed: vec![Face::Ctrl, Face::Shift, key],
                     repeats: 1,
+                    ..Frame::default()
                 },
                 now,
                 1500,

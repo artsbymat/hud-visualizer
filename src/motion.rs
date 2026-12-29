@@ -119,6 +119,7 @@ mod tests {
             faces: vec![Face::Ctrl],
             pressed: vec![Face::Ctrl],
             repeats: 1,
+            ..Frame::default()
         };
         let up = Frame::preview(vec![Face::Ctrl]);
         let first = Motion::begin(down.clone(), None, start, 1500);
