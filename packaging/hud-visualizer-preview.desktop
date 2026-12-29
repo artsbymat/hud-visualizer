@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=HUD Visualizer Preview
+GenericName=Input Overlay Preview
+Comment=Open keyboard, mouse and cursor previews without capturing input
+Exec=hudv daemon
+TryExec=hudv
+Icon=hud-visualizer
+Terminal=false
+Categories=Utility;
+Keywords=HUD;keyboard;mouse;cursor;overlay;recording;
+StartupNotify=false

@@ -28,13 +28,16 @@ Preview uses synthetic input and a US layout. Only one daemon runs per runtime d
 
 ## Desktop launcher and system tray
 
-The Arch package installs a HUD Visualizer launcher and icon. The launcher starts the preview daemon. It never starts device capture or changes a running daemon's mode. Reopening the launcher leaves the existing instance running.
+Choose **HUD Visualizer** to start live activity (`hudv daemon --activity`). It reads input across applications when session and device permissions allow. Pause before typing secrets. Choose **HUD Visualizer Preview** for synthetic examples without opening input devices (`hudv daemon`). Both use the same tray and single-instance lock. Quit the current daemon from the tray or run `hudv stop` before changing modes. Launching a second instance leaves the existing mode and pause state intact.
+
+A desktop notification reports an existing instance, startup failure or unavailable input devices when a notification service is present. Run `hudv status` to check the active mode and `input_unavailable`. A stale user entry under `~/.local/share/applications` overrides the system launcher. Check its Exec line after upgrading.
 
 For a local Cargo installation, ensure the graphical session can find `hudv` on PATH. Install the desktop files from the repository root.
 
 ```sh
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 install -Dm644 packaging/hud-visualizer.desktop "$data/applications/hud-visualizer.desktop"
+install -Dm644 packaging/hud-visualizer-preview.desktop "$data/applications/hud-visualizer-preview.desktop"
 install -Dm644 packaging/hud-visualizer.svg "$data/icons/hicolor/scalable/apps/hud-visualizer.svg"
 ```
 

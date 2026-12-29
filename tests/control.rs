@@ -256,6 +256,39 @@ fn tray_round_trip_on_private_bus() {
     );
     let id = register();
     let timeout = Duration::from_secs(2);
+    conn.request_name("org.freedesktop.Notifications", false, false, true)
+        .unwrap();
+    let mut duplicate = session
+        .cmd()
+        .env("DBUS_SESSION_BUS_ADDRESS", addr.trim())
+        .arg("daemon")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + timeout;
+    loop {
+        let msg = conn
+            .channel()
+            .blocking_pop_message(deadline.saturating_duration_since(Instant::now()))
+            .unwrap()
+            .expect("missing notification");
+        if msg.member().as_deref() == Some("Notify") {
+            let mut fields = msg.iter_init();
+            let app: String = fields.read().unwrap();
+            assert_eq!(app, "HUD Visualizer");
+            let _: u32 = fields.read().unwrap();
+            let _: String = fields.read().unwrap();
+            let _: String = fields.read().unwrap();
+            let body: String = fields.read().unwrap();
+            assert!(body.starts_with("Preview is already running"));
+            conn.channel()
+                .send(msg.method_return().append1(1u32))
+                .unwrap();
+            conn.channel().flush();
+            break;
+        }
+    }
+    assert!(duplicate.wait().unwrap().success());
     let item = conn.with_proxy(&id, "/StatusNotifierItem", timeout);
     let menu = conn.with_proxy(&id, "/Menu", timeout);
     let title = || {
@@ -325,13 +358,26 @@ fn tray_round_trip_on_private_bus() {
 }
 
 #[test]
-fn desktop_launcher_uses_preview_without_evdev() {
-    let desktop = include_str!("../packaging/hud-visualizer.desktop");
-    let commands: Vec<_> = desktop
-        .lines()
-        .filter_map(|line| line.strip_prefix("Exec="))
-        .collect();
-    assert_eq!(commands, ["hudv daemon"]);
-    assert!(desktop.lines().any(|line| line == "Icon=hud-visualizer"));
+fn desktop_launchers_distinguish_activity_from_preview() {
+    for (desktop, name, exec) in [
+        (
+            include_str!("../packaging/hud-visualizer.desktop"),
+            "HUD Visualizer",
+            "hudv daemon --activity",
+        ),
+        (
+            include_str!("../packaging/hud-visualizer-preview.desktop"),
+            "HUD Visualizer Preview",
+            "hudv daemon",
+        ),
+    ] {
+        let commands: Vec<_> = desktop
+            .lines()
+            .filter_map(|line| line.strip_prefix("Exec="))
+            .collect();
+        assert_eq!(commands, [exec]);
+        assert!(desktop.lines().any(|line| line == format!("Name={name}")));
+        assert!(desktop.lines().any(|line| line == "Icon=hud-visualizer"));
+    }
     assert!(include_str!("../packaging/hud-visualizer.svg").contains("<svg"));
 }

@@ -5,6 +5,7 @@ mod cursor;
 mod cursor_preview;
 mod cursor_probe;
 mod daemon;
+mod desktop;
 mod history;
 mod input;
 mod layout;

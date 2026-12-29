@@ -2,6 +2,7 @@ use crate::{
     activity::{self, Activity, Face, Frame},
     config::{self, config_dir, load, Profile, Settings},
     cursor::{self, Cursor},
+    desktop,
     history::History,
     layout::Layout,
     panels::Panels,
@@ -168,6 +169,8 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
     match lock.try_lock() {
         Ok(()) => (),
         Err(fs::TryLockError::WouldBlock) => {
+            let status = request(&path, "status").ok();
+            desktop::notify(desktop::already_running(status.as_deref()));
             println!("hudv already running");
             return Ok(());
         }
@@ -228,6 +231,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
     let mut reset = true;
     let mut failed = false;
     let mut denied: bool = false;
+    let mut input_warning = desktop::InputWarning::default();
     loop {
         if monitor
             .as_mut()
@@ -271,6 +275,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                         .refresh(monitor.as_ref().and_then(Monitor::keyboards))
                 }
             }
+            input_warning.update(denied);
             reset = false;
         }
         let (keyboard, mouse_selected) = controls.selected(&cfg);
@@ -693,11 +698,19 @@ Activity requires an active Hyprland session. Pause before sensitive input."
     if command == "protocols" {
         return crate::surface::protocols();
     }
-    let dir = runtime()?;
-    let path = dir.join("control.sock");
+    if matches!(command.as_str(), "" | "daemon" | "daemon --activity") {
+        return runtime()
+            .and_then(|dir| {
+                serve(
+                    &dir,
+                    dir.join("control.sock"),
+                    command == "daemon --activity",
+                )
+            })
+            .inspect_err(|_| desktop::notify(desktop::START_FAILED));
+    }
+    let path = runtime()?.join("control.sock");
     match command.as_str() {
-        "" | "daemon" => serve(&dir, path, false),
-        "daemon --activity" => serve(&dir, path, true),
         _ if command.len() <= 60 => {
             println!("{}", request(&path, &command)?);
             Ok(())

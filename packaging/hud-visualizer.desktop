@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=HUD Visualizer
-GenericName=Input Overlay
-Comment=Open keyboard, mouse and cursor previews without capturing input
-Exec=hudv daemon
+GenericName=Live Input Overlay
+Comment=Show live keyboard and mouse activity across applications using your privacy settings
+Exec=hudv daemon --activity
 TryExec=hudv
 Icon=hud-visualizer
 Terminal=false
