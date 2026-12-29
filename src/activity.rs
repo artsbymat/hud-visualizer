@@ -47,8 +47,31 @@ impl Frame {
             .then(|| now + std::time::Duration::from_millis(ms))
     }
 }
+#[derive(Default, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Shortcut,
+    Keyboard,
+    History,
+}
+impl Mode {
+    pub fn rows(self, limit: usize) -> usize {
+        if matches!(self, Self::Keyboard) {
+            1
+        } else {
+            limit
+        }
+    }
+    fn standalone(self, code: u16) -> bool {
+        !matches!(self, Self::Shortcut)
+            && matches!(code, 1 | 59..=68 | 87 | 88 | 103 | 105 | 106 | 108 | 111)
+    }
+}
+
 #[derive(Default)]
 pub struct Activity {
+    pub mode: Mode,
     states: Vec<State>,
     pub layout: Layout,
     frame: Frame,
@@ -165,7 +188,8 @@ impl Activity {
                             .states
                             .iter()
                             .any(|d| d.mods.iter().any(|(_, m)| *m == Modifier::Level))
-                            || !(self.held(Face::Ctrl)
+                            || !(self.mode.standalone(k.0)
+                                || self.held(Face::Ctrl)
                                 || self.held(Face::Super)
                                 || self.held(Face::Alt)))
                     {
@@ -227,14 +251,29 @@ impl Activity {
         if keyboard {
             faces.extend(MOD_FACES.into_iter().filter(|f| self.held(*f)))
         }
+        if action.is_none() {
+            faces.extend(
+                self.frame
+                    .faces
+                    .iter()
+                    .copied()
+                    .filter(|f| matches!(f, Face::Key(_) | Face::Mouse(_)) && self.held(*f)),
+            );
+        }
         if let Some(next) = action {
-            if matches!(next, Face::Key(_)) {
+            if matches!(next, Face::Key(_) | Face::Mouse(_)) {
                 faces.extend(
                     self.frame
                         .faces
                         .iter()
                         .copied()
-                        .filter(|f| matches!(f, Face::Key(_)) && *f != next && self.held(*f))
+                        .filter(|f| {
+                            matches!(
+                                (f, next),
+                                (Face::Key(_), Face::Key(_)) | (Face::Mouse(_), Face::Mouse(_))
+                            ) && *f != next
+                                && self.held(*f)
+                        })
                         .take(2),
                 );
             }
@@ -291,6 +330,42 @@ mod tests {
     use super::*;
     fn event(t: u16, c: u16, v: i32) -> InputEvent {
         InputEvent::new(t, c, v)
+    }
+    #[test]
+    fn standalone_keys_never_enable_typing() {
+        for mode in [Mode::Shortcut, Mode::Keyboard, Mode::History] {
+            let mut a = Activity {
+                mode,
+                ..Default::default()
+            };
+            a.reset(1);
+            for code in [30, 5, 57, 28, 15, 14] {
+                assert!(a.feed(0, event(1, code, 1), true, true).is_none());
+            }
+            assert_eq!(
+                a.feed(0, event(1, 59, 1), true, true).is_some(),
+                !matches!(mode, Mode::Shortcut)
+            );
+            a.feed(0, event(1, 100, 1), true, true);
+            assert!(a.feed(0, event(1, 60, 1), true, true).is_none());
+        }
+        assert_eq!(Mode::Keyboard.rows(3), 1);
+        assert_eq!(Mode::History.rows(3), 3);
+    }
+    #[test]
+    fn added_modifiers_keep_held_actions_in_order() {
+        let mut a = Activity::default();
+        a.reset(1);
+        for code in [56, 30, 29, 42] {
+            a.feed(0, event(1, code, 1), true, true);
+        }
+        assert_eq!(
+            a.frame.pressed,
+            [Face::Ctrl, Face::Shift, Face::Alt, Face::Key(30)]
+        );
+        a.feed(0, event(1, 272, 1), true, true);
+        a.feed(0, event(1, 273, 1), true, true);
+        assert!(a.frame.pressed.ends_with(&[Face::Mouse(0), Face::Mouse(1)]));
     }
     #[test]
     fn privacy_and_devices() {

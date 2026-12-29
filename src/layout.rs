@@ -27,8 +27,18 @@ struct Keyboard {
     active_keymap: String,
 }
 
+#[derive(Default, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Labels {
+    Text,
+    Symbol,
+    #[default]
+    Hybrid,
+}
+
 #[derive(Default)]
 pub struct Layout {
+    pub labels: Labels,
     source: Option<Keyboard>,
     states: Option<[xkb::State; 2]>,
 }
@@ -118,6 +128,31 @@ impl Layout {
         }
     }
     pub fn legends(&self, code: u16) -> (String, Option<char>) {
+        if matches!(self.labels, Labels::Symbol) {
+            let symbol = match code {
+                14 => Some("⌫"),
+                15 => Some("⇥"),
+                28 | 96 => Some("↵"),
+                57 => Some("␣"),
+                111 => Some("Del"),
+                _ => None,
+            };
+            if let Some(symbol) = symbol {
+                return (symbol.into(), None);
+            }
+        }
+        if matches!(self.labels, Labels::Text) {
+            let name = match code {
+                103 => Some("Up"),
+                105 => Some("Left"),
+                106 => Some("Right"),
+                108 => Some("Down"),
+                _ => None,
+            };
+            if let Some(name) = name {
+                return (name.into(), None);
+            }
+        }
         match code {
             1 => return ("Esc".into(), None),
             14 => return ("Backspace".into(), None),

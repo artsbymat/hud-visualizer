@@ -97,6 +97,8 @@ fn control_lifecycle() {
         defaults.replace("bottom-right", "outside"),
         defaults.replace("active", "cursor"),
         defaults.replace("active", ""),
+        defaults.replace("shortcut", "invalid"),
+        defaults.replace("hybrid", "unknown"),
         defaults.replace("aurora", "../other"),
     ] {
         fs::write(&cfg, bad).unwrap();

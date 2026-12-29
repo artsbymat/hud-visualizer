@@ -39,6 +39,10 @@ enum Profile {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Keyboard {
+    #[serde(default)]
+    mode: activity::Mode,
+    #[serde(default)]
+    labels: crate::layout::Labels,
     enabled: bool,
     #[serde(default = "default_rows")]
     history_rows: usize,
@@ -304,6 +308,8 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             history.clear();
             devices.clear();
             activity.reset(0);
+            activity.mode = cfg.keyboard.mode;
+            activity.layout.labels = cfg.keyboard.labels;
             denied = false;
             if let Some(m) = &monitor {
                 access = m.access(&cfg.privacy);
@@ -421,7 +427,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                 frame,
                 Instant::now(),
                 cfg.animation.display_duration,
-                cfg.keyboard.history_rows,
+                cfg.keyboard.mode.rows(cfg.keyboard.history_rows),
             )
         };
         let mut reply = None;

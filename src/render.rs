@@ -299,8 +299,15 @@ fn draw(
                     Face::Super => ("super", "◆"),
                     _ => ("alt", "⌥"),
                 };
-                canvas.text(font, symbol, [x + width - 15, y + 14, 21], 19., ink);
-                canvas.text(font, name, [x + 27, y + 40, 43], 15., ink);
+                use crate::layout::Labels;
+                match layout.labels {
+                    Labels::Text => canvas.text(font, name, [cx, cy, width - 12], 18., ink),
+                    Labels::Symbol => canvas.text(font, symbol, [cx, cy, width - 12], 28., ink),
+                    Labels::Hybrid => {
+                        canvas.text(font, symbol, [x + width - 15, y + 14, 21], 19., ink);
+                        canvas.text(font, name, [x + 27, y + 40, 43], 15., ink);
+                    }
+                }
             }
         }
         x += width + 12;
@@ -339,6 +346,28 @@ mod tests {
     use crate::activity::Frame;
     use crate::theme::Palette;
     use std::time::{Duration, Instant};
+    #[test]
+    fn label_styles_have_distinct_modifier_faces() -> Result<()> {
+        use crate::layout::Labels;
+        let font = font()?;
+        let mut layout = Layout::preview();
+        let now = Instant::now();
+        let motion = Motion::begin(Frame::preview(vec![Face::Ctrl]), None, now, 1500);
+        let mut images = std::collections::HashSet::new();
+        for style in [Labels::Text, Labels::Hybrid, Labels::Symbol] {
+            layout.labels = style;
+            let image = draw(
+                &font,
+                &motion,
+                &layout,
+                Colors(Palette::Aurora.values()),
+                now + Duration::from_millis(150),
+                Scale::default(),
+            );
+            assert!(images.insert(image.bytes));
+        }
+        Ok(())
+    }
     #[test]
     fn fractional_raster_preserves_logical_geometry() -> Result<()> {
         let font = font()?;

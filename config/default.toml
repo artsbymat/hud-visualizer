@@ -8,6 +8,8 @@ margin_x = 32
 margin_y = 32
 
 [keyboard]
+mode = "shortcut"
+labels = "hybrid"
 enabled = true
 history_rows = 3
 
