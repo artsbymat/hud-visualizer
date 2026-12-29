@@ -1,0 +1,11 @@
+version = 1
+profile = "tutorial"
+
+[keyboard]
+enabled = true
+
+[mouse]
+enabled = true
+
+[animation]
+display_duration = 1500

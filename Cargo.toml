@@ -1,0 +1,21 @@
+[package]
+name = "hud-visualizer"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "hudv"
+path = "src/main.rs"
+
+[dependencies]
+ab_glyph = "0.2"
+serde = { version = "1", features = ["derive"] }
+toml = {version = "0.9", default-features = false, features = ["serde","parse","std"]}
+evdev = "0.13"
+rustix = { version = "1", features = ["fs", "event", "net", "process"] }
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+[profile.release]
+strip = true

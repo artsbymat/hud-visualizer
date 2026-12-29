@@ -1,0 +1,104 @@
+use std::{
+    fs,
+    os::unix::fs::MetadataExt,
+    path::PathBuf,
+    process::{Child, Command, Output},
+    thread::sleep,
+    time::Duration,
+};
+struct Session {
+    root: PathBuf,
+    child: Option<Child>,
+}
+impl Session {
+    fn cmd(&self) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_hudv"));
+        c.env("XDG_RUNTIME_DIR", &self.root)
+            .env("XDG_CONFIG_HOME", self.root.join("config"));
+        c
+    }
+    fn request(&self, s: &str) -> Output {
+        self.cmd().args(s.split_whitespace()).output().unwrap()
+    }
+    fn ok(&self, s: &str) -> String {
+        let out = self.request(s);
+        assert!(out.status.success(), "{s}: {:?}", out.stderr);
+        String::from_utf8(out.stdout).unwrap()
+    }
+    fn start(&mut self) {
+        self.child = Some(self.cmd().spawn().unwrap());
+        for _ in 0..100 {
+            if self.request("status").status.success() {
+                return;
+            }
+            sleep(Duration::from_millis(10))
+        }
+        panic!("startup timeout")
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+#[test]
+fn control_lifecycle() {
+    let root = std::env::temp_dir().join(format!("hudv-test-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let mut s = Session { root, child: None };
+    let dir = s.root.join("hud-visualizer");
+    let socket = dir.join("control.sock");
+    let cfg = s.root.join("config/hud-visualizer/config.toml");
+    fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+    fs::write(&cfg, "version = 2").unwrap();
+    assert!(!s.request("daemon").status.success());
+    let defaults = include_str!("../config/default.toml");
+    fs::write(&cfg, defaults).unwrap();
+    s.start();
+    assert_eq!(dir.metadata().unwrap().mode() & 0o777, 0o700);
+    assert_eq!(socket.metadata().unwrap().mode() & 0o777, 0o600);
+    assert!(s.ok("daemon").contains("already running"));
+    assert!(s.ok("status").contains("capture=false"));
+    s.ok("pause");
+    s.ok("profile presentation");
+    s.ok("reload");
+    assert!(s.ok("status").contains("paused=true"));
+    s.ok("resume");
+    assert!(s.ok("status").contains("mouse=false"));
+    s.ok("toggle mouse");
+    fs::write(
+        &cfg,
+        defaults.replacen("enabled = true", "enabled = false", 1),
+    )
+    .unwrap();
+    s.ok("reload");
+    assert!(s.ok("status").contains("keyboard=false mouse=true"));
+    fs::write(&cfg, defaults.replace("1500", "-1")).unwrap();
+    assert!(!s.request("reload").status.success());
+    let status = s.ok("status");
+    assert!(status.contains("keyboard=false mouse=true") && status.contains("reload_error=true"));
+    let replacement = cfg.with_extension("new");
+    fs::write(&replacement, defaults).unwrap();
+    fs::rename(replacement, &cfg).unwrap();
+    for _ in 0..50 {
+        if s.ok("status").contains("reload_error=false") {
+            break;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    assert!(s.ok("status").contains("keyboard=true mouse=true"));
+    assert!(!s.request("toggle cursor").status.success());
+    let mut child = s.child.take().unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(socket.exists());
+    fs::write(&cfg, defaults).unwrap();
+    s.start();
+    s.ok("stop");
+    assert!(s.child.take().unwrap().wait().unwrap().success());
+    assert!(!socket.exists());
+}
