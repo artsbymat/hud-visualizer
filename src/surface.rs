@@ -86,13 +86,22 @@ impl Dispatch<feedback::WpPresentationFeedback, Timing> for State {
 }
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         _: &wl_registry::WlRegistry,
-        _: wl_registry::Event,
+        event: wl_registry::Event,
         _: &GlobalListContents,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        match event {
+            wl_registry::Event::Global { interface, .. } if interface == "wl_output" => {
+                state.closed = true
+            }
+            wl_registry::Event::GlobalRemove { name } if state.outputs.ids.contains(&name) => {
+                state.closed = true
+            }
+            _ => (),
+        }
     }
 }
 delegate_noop!(State:ignore wl_compositor::WlCompositor);
@@ -140,6 +149,8 @@ impl Dispatch<layer::ZwlrLayerSurfaceV1, ()> for State {
     }
 }
 pub struct Halo {
+    bounds: (i32, i32),
+    deferred: bool,
     writable_needed: bool,
     paced: bool,
     presentation: Option<presentation::WpPresentation>,
@@ -154,6 +165,28 @@ pub struct Halo {
     spare: Vec<Buffer>,
     allocations: usize,
     shm: wl_shm::WlShm,
+}
+impl AsFd for Halo {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.queue.as_fd()
+    }
+}
+fn fit((w, h): (i32, i32), bounds: (i32, i32), viewport: bool) -> (i32, i32) {
+    if !viewport {
+        return (w, h);
+    }
+    let ratio = (bounds.0 as f64 / w as f64)
+        .min(bounds.1 as f64 / h as f64)
+        .min(1.);
+    (
+        ((w as f64 * ratio).round() as i32).max(1),
+        ((h as f64 * ratio).round() as i32).max(1),
+    )
+}
+#[test]
+fn long_chords_fit_small_outputs() {
+    assert_eq!(fit((640, 312), (320, 480), true), (320, 156));
+    assert_eq!(fit((640, 312), (1920, 1080), true), (640, 312));
 }
 const SIZE: i32 = 120;
 fn margin(global: i32, origin: i32) -> i32 {
@@ -173,7 +206,7 @@ impl Halo {
                 bytes.extend(argb.to_ne_bytes());
             }
         }
-        let mut halo = Self::map((SIZE, SIZE), None, false)?;
+        let mut halo = Self::map((SIZE, SIZE), None, false, None)?;
         halo.buffer = Some(Self::buffer(
             &halo.shm,
             &halo.queue.handle(),
@@ -183,19 +216,28 @@ impl Halo {
         )?);
         Ok(halo)
     }
-    pub fn hud(size: (i32, i32), hud: crate::position::Hud, measure: bool) -> Result<Self> {
-        Self::map(size, Some(hud), measure)
+    pub fn hud(
+        size: (i32, i32),
+        hud: &crate::position::Hud,
+        measure: bool,
+        target: Option<(&str, (i32, i32))>,
+    ) -> Result<Self> {
+        Self::map(size, Some(hud), measure, target)
     }
     pub fn scale(&self) -> Scale {
         self.state.outputs.scale(self.surface.version())
     }
     pub fn needs_redraw(&self) -> bool {
-        self.rendered_scale != self.scale()
+        self.deferred || self.rendered_scale != self.scale()
+    }
+    pub fn defer(&mut self) {
+        self.deferred = true;
     }
     fn map(
         (width, height): (i32, i32),
-        hud: Option<crate::position::Hud>,
+        hud: Option<&crate::position::Hud>,
         measure: bool,
+        target: Option<(&str, (i32, i32))>,
     ) -> Result<Self> {
         let c = Connection::connect_to_env()?;
         let (globals, mut queue) = registry_queue_init::<State>(&c)?;
@@ -210,9 +252,32 @@ impl Halo {
         let layers: shell::ZwlrLayerShellV1 = globals.bind(q, 1..=4, ())?;
         let surface = comp.create_surface(q, ());
         let viewport = hud.and_then(|_| output::setup(&globals, q, &surface));
+        let mut state = State::default();
+        state.outputs.ids = globals.contents().with_list(|list| {
+            list.iter()
+                .filter(|g| g.interface == "wl_output")
+                .map(|g| g.name)
+                .collect()
+        });
+        let output = if let Some((name, _)) = target {
+            queue.roundtrip(&mut state)?;
+            state
+                .outputs
+                .names
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, o)| o)
+        } else {
+            None
+        };
+        if target.is_some() && output.is_none() && !state.outputs.names.is_empty() {
+            return Err("selected output disconnected".into());
+        }
+        let bounds = target.map_or((i32::MAX, i32::MAX), |(_, b)| b);
+        let (width, height) = fit((width, height), bounds, viewport.is_some());
         let layer = layers.get_layer_surface(
             &surface,
-            None,
+            output,
             shell::Layer::Overlay,
             if hud.is_some() {
                 "hudv-activity"
@@ -249,7 +314,6 @@ impl Halo {
         layer.set_exclusive_zone(-1);
         layer.set_size(width as u32, height as u32);
         surface.commit();
-        let mut state = State::default();
         while !state.ready && !state.closed {
             queue.blocking_dispatch(&mut state)?;
         }
@@ -258,6 +322,8 @@ impl Halo {
         }
 
         Ok(Self {
+            bounds,
+            deferred: true,
             writable_needed: false,
             paced: hud.is_some(),
             presentation,
@@ -321,7 +387,12 @@ impl Halo {
         Ok(())
     }
     pub fn replace(&mut self, image: crate::render::Image) -> Result<()> {
-        let logical = (image.width, image.height);
+        self.deferred = false;
+        let logical = fit(
+            (image.width, image.height),
+            self.bounds,
+            self.viewport.is_some(),
+        );
         let size = (image.scale.px(image.width), image.scale.px(image.height));
         if self.logical != logical || self.buffer.is_none() || image.scale != self.rendered_scale {
             self.logical = logical;

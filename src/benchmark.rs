@@ -164,7 +164,12 @@ pub fn run(seconds: u64) -> Result<()> {
         history.advance(now);
         let surface = match &mut panel {
             Some(surface) => surface,
-            None => panel.insert(Halo::hud(render::dimensions(&history.rows), hud, true)?),
+            None => panel.insert(Halo::hud(
+                render::dimensions(&history.rows),
+                &hud,
+                true,
+                None,
+            )?),
         };
         let raster = Instant::now();
         let image = render::compose(

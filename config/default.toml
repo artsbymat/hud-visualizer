@@ -2,6 +2,7 @@ version = 1
 profile = "tutorial"
 
 [hud]
+monitor = "active"
 position = "bottom-right"
 margin_x = 32
 margin_y = 32

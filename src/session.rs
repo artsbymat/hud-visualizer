@@ -69,6 +69,22 @@ fn query<T: serde::de::DeserializeOwned>(path: &Path, command: &[u8]) -> Result<
     }
     serde_json::from_slice(&data).map_err(|_| "invalid compositor reply".into())
 }
+fn hyprland_dir() -> Result<PathBuf> {
+    let signature = env::var("HYPRLAND_INSTANCE_SIGNATURE")?;
+    if signature.is_empty() || signature.contains('/') || signature.starts_with('.') {
+        return Err("invalid compositor instance".into());
+    }
+    Ok(
+        PathBuf::from(env::var_os("XDG_RUNTIME_DIR").ok_or("missing runtime")?)
+            .join("hypr")
+            .join(signature),
+    )
+}
+pub fn monitors() -> Vec<crate::panels::Monitor> {
+    hyprland_dir()
+        .and_then(|dir| query(&dir.join(".socket.sock"), b"j/monitors"))
+        .unwrap_or_default()
+}
 fn check(path: &Path, privacy: &Privacy) -> Result<Access> {
     if query::<Lock>(path, b"j/locked")?.locked {
         return Ok(Access::Locked);
@@ -103,13 +119,7 @@ pub struct Monitor {
 impl Monitor {
     pub fn connect(changes: &impl std::os::fd::AsFd) -> Result<Self> {
         let id = env::var("XDG_SESSION_ID")?;
-        let signature = env::var("HYPRLAND_INSTANCE_SIGNATURE")?;
-        if id.is_empty()
-            || !id.bytes().all(|b| b.is_ascii_alphanumeric())
-            || signature.is_empty()
-            || signature.contains('/')
-            || signature.starts_with('.')
-        {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Err("invalid session".into());
         }
         let dir = Path::new("/run/systemd/sessions");
@@ -123,9 +133,7 @@ impl Monitor {
                 | WatchFlags::DELETE_SELF
                 | WatchFlags::MOVE_SELF,
         )?;
-        let runtime = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").ok_or("missing runtime")?)
-            .join("hypr")
-            .join(signature);
+        let runtime = hyprland_dir()?;
         let events = UnixStream::connect(runtime.join(".socket2.sock"))?;
         events.set_nonblocking(true)?;
         Ok(Self {

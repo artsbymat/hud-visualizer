@@ -14,6 +14,8 @@ delegate_noop!(State:ignore wp_viewport::WpViewport);
 
 #[derive(Default)]
 pub(super) struct Outputs {
+    pub(super) ids: Vec<u32>,
+    pub(super) names: Vec<(String, wl_output::WlOutput)>,
     entered: Vec<wl_output::WlOutput>,
     preferred: Option<Scale>,
     integer: Option<i32>,
@@ -75,13 +77,17 @@ impl Dispatch<fractional::WpFractionalScaleV1, ()> for State {
 }
 impl Dispatch<wl_output::WlOutput, std::sync::atomic::AtomicI32> for State {
     fn event(
-        _: &mut Self,
-        _: &wl_output::WlOutput,
+        state: &mut Self,
+        output: &wl_output::WlOutput,
         e: wl_output::Event,
         factor: &std::sync::atomic::AtomicI32,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let wl_output::Event::Name { name } = e {
+            state.outputs.names.push((name, output.clone()));
+            return;
+        }
         if let wl_output::Event::Scale { factor: value } = e {
             factor.store(value, Ordering::Relaxed);
         }

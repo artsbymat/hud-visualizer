@@ -15,9 +15,10 @@ pub enum Position {
     #[default]
     BottomRight,
 }
-#[derive(Deserialize, Clone, Copy)]
+#[derive(Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct Hud {
+    pub monitor: String,
     pub position: Position,
     pub margin_x: u16,
     pub margin_y: u16,
@@ -25,6 +26,7 @@ pub struct Hud {
 impl Default for Hud {
     fn default() -> Self {
         Self {
+            monitor: "active".into(),
             position: Position::default(),
             margin_x: 32,
             margin_y: 32,

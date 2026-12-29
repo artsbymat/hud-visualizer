@@ -95,6 +95,8 @@ fn control_lifecycle() {
     for bad in [
         defaults.replace("history_rows = 3", "history_rows = 0"),
         defaults.replace("bottom-right", "outside"),
+        defaults.replace("active", "cursor"),
+        defaults.replace("active", ""),
         defaults.replace("aurora", "../other"),
     ] {
         fs::write(&cfg, bad).unwrap();

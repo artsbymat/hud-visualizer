@@ -5,6 +5,7 @@ mod history;
 mod input;
 mod layout;
 mod motion;
+mod panels;
 mod position;
 mod render;
 mod session;

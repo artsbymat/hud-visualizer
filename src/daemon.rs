@@ -2,10 +2,10 @@ use crate::{
     activity::{self, Activity, Face, Frame},
     history::History,
     layout::Layout,
+    panels::Panels,
     position::Hud,
     render,
     session::{self, Access, Monitor, Privacy},
-    surface::Halo,
     theme::{Colors, Theme},
     Result,
 };
@@ -99,6 +99,10 @@ fn load() -> Result<Settings> {
         return Err("invalid version or duration".into());
     }
     if !(1..=3).contains(&cfg.keyboard.history_rows)
+        || cfg.hud.monitor.is_empty()
+        || cfg.hud.monitor.len() > 128
+        || cfg.hud.monitor == "cursor"
+        || cfg.hud.monitor.chars().any(char::is_whitespace)
         || cfg.hud.margin_x > 4096
         || cfg.hud.margin_y > 4096
     {
@@ -286,7 +290,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
     } else {
         Layout::preview()
     };
-    let mut panel: Option<Halo> = None;
+    let mut panel = Panels::default();
     let mut history = History::default();
     let mut commits = 0u64;
     let mut font = None;
@@ -296,7 +300,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
     loop {
         let (kb, mouse) = controls.enabled(&cfg);
         if reset {
-            panel = None;
+            panel.clear();
             history.clear();
             devices.clear();
             activity.reset(0);
@@ -329,15 +333,12 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             fds.push(PollFd::new(&m.events, PollFlags::IN));
         }
         let display_index = fds.len();
-        let display = panel.as_ref().map(Halo::display);
-        if let (Some(fd), Some(surface)) = (&display, &panel) {
-            fds.push(PollFd::new(fd, surface.interests()));
-        }
+        panel.poll(&mut fds);
         let device_start = fds.len();
         fds.extend(devices.iter().map(|d| PollFd::new(d, PollFlags::IN)));
         let timeout = history
             .next()
-            .filter(|_| !panel.as_ref().is_some_and(Halo::pending))
+            .filter(|_| !panel.pending())
             .into_iter()
             .chain(reload_at)
             .min()
@@ -409,11 +410,9 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         }
         let ready: Vec<_> = fds.iter().map(|fd| fd.revents()).collect();
         drop(fds);
-        drop(display);
-        if let Some(surface) = panel.as_mut() {
-            if !ready[display_index].is_empty() {
-                surface.dispatch(ready[display_index])?;
-            }
+        if panel.dispatch(&ready[display_index..device_start]).is_err() {
+            reset = true;
+            continue;
         }
         let mut clear = false;
         let mut push = |frame: Frame| {
@@ -440,7 +439,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                         controls.paused,
                         controls.profile.unwrap_or(cfg.profile),
                         live && !devices.is_empty(),
-                        panel.is_some(), activity.layout.mapped()
+                        panel.visible(), activity.layout.mapped()
                     )
                 }
                 "v1 stop" => {
@@ -493,7 +492,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                 },
             };
             if reset {
-                panel = None;
+                panel.clear();
                 history.clear();
                 devices.clear();
                 activity.reset(0);
@@ -544,13 +543,11 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         }
         let now = Instant::now();
         if clear {
-            panel = None;
+            panel.clear();
         }
-        if !panel.as_ref().is_some_and(Halo::pending)
-            && (history.advance(now) || panel.as_ref().is_some_and(Halo::needs_redraw))
-        {
+        if panel.advance(&mut history, now) {
             if history.rows.is_empty() {
-                panel = None;
+                panel.clear();
             } else {
                 if let Some(m) = &mut monitor {
                     if m.drain()? || m.access(&cfg.privacy) != Access::Allowed {
@@ -566,29 +563,18 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                         font = Some(render::font()?)
                     }
                     let font = font.as_ref().ok_or("font unavailable")?;
-                    let surface = match &mut panel {
-                        Some(surface) => surface,
-                        None => panel.insert(Halo::hud(
-                            render::dimensions(&history.rows),
-                            cfg.hud,
-                            false,
-                        )?),
-                    };
-                    let image = render::compose(
-                        &mut history.rows,
-                        surface.scale(),
-                        cfg.hud.position,
+                    commits += panel.draw(
+                        &mut history,
+                        &cfg.hud,
                         font,
                         &activity.layout,
                         cfg.colors,
                         now,
-                    );
-                    surface.replace(image)?;
-                    commits += 1;
+                    )?;
                     Ok(())
                 })();
                 if let Err(e) = rendered {
-                    panel = None;
+                    panel.clear();
                     history.clear();
                     if let Some((_, message)) = &mut reply {
                         *message = "error: Wayland or font unavailable".into()
