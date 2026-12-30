@@ -1,6 +1,11 @@
 use crate::activity::{Face, Frame};
 use std::time::{Duration, Instant};
 
+pub(crate) const GESTURE: Duration = Duration::from_millis(480);
+pub(crate) fn gesture_fraction(elapsed: Duration) -> f32 {
+    let t = (elapsed.as_secs_f32() / GESTURE.as_secs_f32()).min(1.);
+    t * t * (3. - 2. * t)
+}
 const FADE: Duration = Duration::from_millis(180);
 #[derive(Clone, Copy)]
 struct Transition {
@@ -81,6 +86,11 @@ impl Motion {
     pub fn travel(&self, face: Face, now: Instant) -> i32 {
         (6. * self.key(face).map_or(0., |t| t.value(now))).round() as i32
     }
+    pub fn gesture_progress(&self, face: Face, now: Instant) -> f32 {
+        self.key(face).map_or(1., |key| {
+            gesture_fraction(now.saturating_duration_since(key.start))
+        })
+    }
     pub fn alpha(&self, now: Instant) -> f32 {
         if let Some(end) = self.expires {
             if now >= end {
@@ -97,7 +107,9 @@ impl Motion {
         }
         self.cached = None;
         let moving = self.opacity.moving(now)
-            || self.keys.iter().any(|(_, t)| t.moving(now))
+            || self.keys.iter().any(|(face, t)| {
+                t.moving(now) || (matches!(face, Face::Gesture(_)) && now < t.start + GESTURE)
+            })
             || self.expires.is_some_and(|end| now >= end);
         self.next = if moving {
             // The outstanding surface callback gates the next animation step.

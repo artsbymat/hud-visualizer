@@ -5,10 +5,12 @@ use crate::render::Scale;
 use crate::{
     activity::{self, Face},
     cursor_probe::Tracker,
-    render::Image,
+    motion::{gesture_fraction, GESTURE},
+    render::{gesture_badge, Image, BADGE_SIDE},
     session::{Monitor, Privacy},
     surface::Halo,
     theme::Colors,
+    touchpad::Icon,
     Point, Result,
 };
 use raster::effect_frame;
@@ -69,6 +71,7 @@ struct ButtonColors {
 pub struct Settings {
     pub enabled: bool,
     pub ripples: bool,
+    pub gestures: bool,
     pub visibility: Visibility,
     idle_timeout: u64,
     fade_duration: u64,
@@ -96,6 +99,7 @@ impl Default for Settings {
         Self {
             enabled: false,
             ripples: true,
+            gestures: true,
             visibility: Visibility::Always,
             idle_timeout: 1000,
             fade_duration: 200,
@@ -312,6 +316,69 @@ pub fn demo_button(command: &str) -> Option<usize> {
         .position(|name| *name == button)
 }
 
+const BADGE_FADE: Duration = Duration::from_millis(160);
+struct Badge {
+    icon: Icon,
+    color: u32,
+    start: Instant,
+    layer: Option<Halo>,
+}
+impl Badge {
+    fn end(&self) -> Instant {
+        self.start + GESTURE + BADGE_FADE
+    }
+    fn next(&self, now: Instant) -> Instant {
+        if self.layer.as_ref().is_some_and(Halo::pending) {
+            self.end()
+        } else {
+            now
+        }
+    }
+    fn center((x, y): Point, size: i32) -> Point {
+        let gap = size / 2 + 8;
+        let dx = BADGE_SIDE / 2;
+        let dy = gap + BADGE_SIDE / 2;
+        (
+            if x >= dx + BADGE_SIDE / 2 {
+                x - dx
+            } else {
+                x + dx
+            },
+            if y >= dy + BADGE_SIDE / 2 {
+                y - dy
+            } else {
+                y + dy
+            },
+        )
+    }
+    fn draw(
+        &mut self,
+        now: Instant,
+        point: Point,
+        style: &Settings,
+        output: Option<&str>,
+    ) -> Result<()> {
+        if self.layer.as_ref().is_some_and(Halo::pending) {
+            return Ok(());
+        }
+        let opacity = style.opacity
+            * (self.end().saturating_duration_since(now).as_secs_f32() / BADGE_FADE.as_secs_f32())
+                .min(1.);
+        let layer = match &mut self.layer {
+            Some(layer) => layer,
+            None => self.layer.insert(Halo::cursor_layer(BADGE_SIDE, output)?),
+        };
+        layer.center(Self::center(point, style.size));
+        layer.replace(gesture_badge(
+            self.icon,
+            gesture_fraction(now.saturating_duration_since(self.start)),
+            self.color,
+            opacity,
+            layer.scale(),
+        ))
+    }
+}
+
 struct Click {
     output: Option<String>,
     origin: Point,
@@ -347,6 +414,7 @@ pub struct Cursor {
     demo_until: Option<Instant>,
     demo_color: Option<u32>,
     gesture: Option<(Instant, bool)>,
+    badge: Option<Badge>,
     ring: Option<Halo>,
     submitted: Option<(Point, Option<u32>, u8)>,
     visibility: VisibilityState,
@@ -446,6 +514,18 @@ impl Cursor {
             .unwrap_or(self.style.ripples)
             .then(|| self.style.button_color(button, colors));
         self.click(button, colors, now);
+    }
+    pub fn touchpad(&mut self, icon: Icon, now: Instant) {
+        if !self.style.gestures || self.point.is_none() || self.style.opacity == 0. {
+            return;
+        }
+        let layer = self.badge.take().and_then(|badge| badge.layer);
+        self.badge = Some(Badge {
+            icon,
+            color: self.style.idle,
+            start: now,
+            layer,
+        });
     }
     pub fn input(&mut self, device: usize, event: evdev::InputEvent, colors: Colors) {
         self.input_at(device, event, colors, Instant::now());
@@ -559,6 +639,7 @@ impl Cursor {
                     && !self.ring.as_ref().is_some_and(Halo::pending))
                 .then(|| (now + Duration::from_nanos(6_250_000)).min(end))
             }))
+            .chain(self.badge.as_ref().map(|badge| badge.next(now)))
             .chain(self.demo_until)
             .chain(
                 self.demo_until
@@ -574,6 +655,7 @@ impl Cursor {
         for layer in self
             .ring
             .iter()
+            .chain(self.badge.as_ref().and_then(|badge| badge.layer.as_ref()))
             .chain(self.clicks.iter().filter_map(|c| c.layer.as_ref()))
         {
             fds.push(PollFd::new(layer, layer.interests()));
@@ -588,6 +670,7 @@ impl Cursor {
         for (layer, flags) in self
             .ring
             .iter_mut()
+            .chain(self.badge.as_mut().and_then(|badge| badge.layer.as_mut()))
             .chain(self.clicks.iter_mut().filter_map(|c| c.layer.as_mut()))
             .zip(flags)
         {
@@ -616,6 +699,7 @@ impl Cursor {
     fn cross(&mut self, output: Option<String>, point: Option<Point>, now: Instant) {
         self.ring = None;
         self.submitted = None;
+        self.badge = None;
         self.point = point;
         self.output = output;
         if self.held.is_empty() {
@@ -634,6 +718,7 @@ impl Cursor {
             self.visibility = VisibilityState::default();
             self.ring = None;
             self.submitted = None;
+            self.badge = None;
             self.clicks.clear();
             self.held.clear();
         }
@@ -685,6 +770,12 @@ impl Cursor {
             self.ring = None;
             self.submitted = None;
         }
+        if self.badge.as_ref().is_some_and(|badge| now >= badge.end()) {
+            self.badge = None;
+        }
+        if let (Some(badge), Some(point)) = (&mut self.badge, self.point) {
+            badge.draw(now, point, &self.style, self.output.as_deref())?;
+        }
         for click in &mut self.clicks {
             click.render(now, &self.style)?;
         }
@@ -698,6 +789,63 @@ mod tests {
     use crate::theme::Palette;
     use evdev::InputEvent;
 
+    #[test]
+    fn touchpad_badge_tracks_edges_and_clears_on_exit() {
+        let now = Instant::now();
+        let mut cursor = Cursor::default();
+        cursor.observe(Some((0, 0)), now);
+        cursor.touchpad(Icon::PinchIn, now);
+        assert_eq!(cursor.next(now), Some(now));
+        for point in [(0, 0), (1920, 0), (0, 1080), (1920, 1080)] {
+            let (x, y) = Badge::center(point, 120);
+            assert!((24..=1896).contains(&x));
+            assert!((24..=1056).contains(&y));
+            assert!(point.1.abs_diff(y) > 60 + 24);
+        }
+        cursor.touchpad(Icon::PinchOut, now + GESTURE);
+        let badge = cursor.badge.as_ref().unwrap();
+        assert_eq!(badge.icon, Icon::PinchOut);
+        assert_eq!(badge.end(), now + GESTURE * 2 + BADGE_FADE);
+        cursor.cross(Some("other".into()), Some((1, 1)), now);
+        assert!(cursor.badge.is_none());
+        cursor.touchpad(Icon::PinchIn, now);
+        cursor.observe(None, now);
+        assert!(cursor.badge.is_none());
+        cursor.style.gestures = false;
+        cursor.observe(Some((1, 1)), now);
+        cursor.touchpad(Icon::PinchIn, now);
+        assert!(cursor.badge.is_none());
+    }
+    #[test]
+    fn badge_animation_scales_and_preserves_alpha() {
+        for scale in [
+            Scale::new(60),
+            Scale::new(120),
+            Scale::new(150),
+            Scale::new(240),
+        ] {
+            let render =
+                |progress| gesture_badge(Icon::PinchOut, progress, 0xff9933, 0.5, scale).bytes;
+            let pixels = render(0.);
+            assert_ne!(pixels, render(1.));
+            let visible = pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|pixel| u32::from_ne_bytes(**pixel) >> 24 != 0)
+                .count();
+            assert!(visible > 0 && visible < pixels.len() / 4 / 8);
+            assert_eq!(pixels.len(), (scale.px(BADGE_SIDE).pow(2) * 4) as usize);
+            for pixel in pixels.as_chunks::<4>().0 {
+                let p = u32::from_ne_bytes(*pixel);
+                let alpha = p >> 24;
+                assert!(alpha <= 128);
+                for shift in [0, 8, 16] {
+                    assert!((p >> shift) & 255 <= alpha);
+                }
+            }
+        }
+    }
     #[test]
     fn preview_shape_override_preserves_duration_and_style() {
         let base = Settings {

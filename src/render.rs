@@ -1,3 +1,4 @@
+use crate::touchpad::{Direction, Icon};
 use crate::{activity::Face, layout::Layout, motion::Motion, Result};
 use crate::{position::Position, theme::Colors};
 use ab_glyph::{point, Font, FontVec, PxScale, ScaleFont};
@@ -121,7 +122,8 @@ fn stack(rows: &[&Image], position: Position) -> Image {
 
 fn width(face: Face) -> i32 {
     match face {
-        Face::Gesture(_) | Face::Key(57) => 150,
+        Face::Gesture(_) => 214,
+        Face::Key(57) => 150,
         Face::Shift | Face::Key(14 | 15 | 28 | 96) => 90,
         _ => 60,
     }
@@ -135,6 +137,63 @@ fn blend(a: u32, b: u32, t: f32) -> u32 {
     };
     pair(a, b) | (pair(a >> 8, b >> 8) << 8)
 }
+pub(crate) const BADGE_SIDE: i32 = 48;
+pub(crate) fn gesture_badge(
+    icon: Icon,
+    progress: f32,
+    color: u32,
+    opacity: f32,
+    scale: Scale,
+) -> Image {
+    let w = scale.px(BADGE_SIDE);
+    let mut canvas = Canvas {
+        scale,
+        w,
+        pixels: vec![0; (w * w) as usize],
+    };
+    let base = 0xff000000 | color;
+    let center = BADGE_SIDE / 2;
+    let phase = progress * 2. - 1.;
+    let travel = (phase * 12.).round() as i32;
+    let mut dot = |x: i32, y: i32| {
+        canvas.solid([center + x - 4, center + y - 4, 8, 8, 4], foreground(base));
+        canvas.solid([center + x - 3, center + y - 3, 6, 6, 3], base);
+    };
+    match icon {
+        Icon::Swipe(count, direction) => {
+            for i in 0..count {
+                let offset = (2 * i as i32 + 1 - count as i32) * 5;
+                match direction {
+                    Direction::Up => dot(offset, -travel),
+                    Direction::Down => dot(offset, travel),
+                    Direction::Left => dot(-travel, offset),
+                    Direction::Right => dot(travel, offset),
+                }
+            }
+        }
+        Icon::PinchIn | Icon::PinchOut => {
+            let spread = if icon == Icon::PinchIn { -phase } else { phase };
+            let distance = (11. + 6. * spread).round() as i32;
+            dot(-distance, 0);
+            dot(distance, 0);
+        }
+    }
+    let mut bytes = Vec::with_capacity(canvas.pixels.len() * 4);
+    for pixel in canvas.pixels {
+        bytes.extend(
+            pixel
+                .to_ne_bytes()
+                .map(|channel| (channel as f32 * opacity).round() as u8),
+        );
+    }
+    Image {
+        scale,
+        width: BADGE_SIDE,
+        height: BADGE_SIDE,
+        bytes,
+    }
+}
+
 struct Canvas {
     scale: Scale,
     pixels: Vec<u32>,
@@ -168,6 +227,66 @@ impl Canvas {
     }
     fn solid(&mut self, rect: [i32; 5], color: u32) {
         self.rect(rect, color, color)
+    }
+    fn gesture(
+        &mut self,
+        icon: Icon,
+        [cx, cy]: [i32; 2],
+        progress: f32,
+        ink: u32,
+        base: u32,
+    ) -> String {
+        let surface = blend(base, ink, 0.07);
+        self.solid([cx - 40, cy - 21, 80, 42, 8], blend(base, ink, 0.45));
+        self.solid([cx - 39, cy - 20, 78, 40, 7], surface);
+        let (count, dx, dy, label) = match icon {
+            Icon::Swipe(n, direction) => {
+                let (dx, dy, arrow) = match direction {
+                    Direction::Left => (-12, 0, "←"),
+                    Direction::Right => (12, 0, "→"),
+                    Direction::Up => (0, -10, "↑"),
+                    Direction::Down => (0, 10, "↓"),
+                };
+                let name = if n == 2 {
+                    "Scroll"
+                } else if n == 3 {
+                    "3F swipe"
+                } else {
+                    "4F swipe"
+                };
+                (n, dx, dy, format!("{name} {arrow}"))
+            }
+            Icon::PinchIn => (2, 0, 0, "Pinch in".into()),
+            Icon::PinchOut => (2, 0, 0, "Pinch out".into()),
+        };
+        let position = |i: usize, t: f32| {
+            let offset = 2 * i as i32 + 1 - count as i32;
+
+            let phase = 2. * t - 1.;
+            let spread = match icon {
+                Icon::PinchIn => 16. - 10. * phase,
+                Icon::PinchOut => 16. + 10. * phase,
+                _ => 6.,
+            };
+            (
+                cx + (offset as f32 * spread + dx as f32 * phase).round() as i32,
+                cy + (dy as f32 * phase).round() as i32,
+            )
+        };
+        for i in 0..count {
+            for step in 0..6 {
+                let (x, y) = position(i, progress * step as f32 / 6.);
+                self.solid(
+                    [x - 3, y - 3, 6, 6, 3],
+                    blend(surface, ink, 0.09 + 0.055 * step as f32),
+                );
+            }
+        }
+        for i in 0..count {
+            let (x, y) = position(i, progress);
+            self.solid([x - 4, y - 6, 8, 12, 4], ink);
+        }
+        label
     }
     fn text(&mut self, font: &FontVec, label: &str, [cx, cy, max]: [i32; 3], size: f32, ink: u32) {
         let [cx, cy, max] = [cx, cy, max].map(|v| self.scale.px(v));
@@ -266,7 +385,16 @@ fn draw(
         );
         match face {
             Face::Mouse(i) => canvas.mouse(cx, cy, i, ink, base),
-            Face::Gesture(label) => canvas.text(font, label, [cx, cy, 136], 23., ink),
+            Face::Gesture(icon) => {
+                let label = canvas.gesture(
+                    icon,
+                    [x + 48, cy],
+                    motion.gesture_progress(face, now),
+                    ink,
+                    base,
+                );
+                canvas.text(font, &label, [x + 150, cy, 112], 22., ink)
+            }
             Face::Scroll(dir) => canvas.text(
                 font,
                 match dir {
@@ -474,7 +602,16 @@ mod tests {
         for face in (0..5)
             .map(Face::Mouse)
             .chain(["Up", "Down", "Left", "Right"].map(Face::Scroll))
-            .chain(["Pinch in", "Pinch out", "3F swipe →", "4F swipe ↑"].map(Face::Gesture))
+            .chain(
+                [
+                    Icon::PinchIn,
+                    Icon::PinchOut,
+                    Icon::Swipe(3, Direction::Right),
+                    Icon::Swipe(4, Direction::Up),
+                    Icon::Swipe(2, Direction::Down),
+                ]
+                .map(Face::Gesture),
+            )
         {
             let motion = Motion::begin(Frame::preview(vec![face]), None, start, 1500);
             let image = draw(
@@ -494,6 +631,41 @@ mod tests {
                 .collect();
             assert!(ink.contains(&true));
             assert!(icons.insert(ink));
+        }
+        Ok(())
+    }
+    #[test]
+    fn touchpad_animation_settles_before_expiry() -> Result<()> {
+        let font = font()?;
+        let layout = Layout::preview();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for icon in [
+            Icon::Swipe(2, Direction::Up),
+            Icon::Swipe(3, Direction::Right),
+            Icon::Swipe(4, Direction::Down),
+            Icon::PinchIn,
+            Icon::PinchOut,
+        ] {
+            let mut motion =
+                Motion::begin(Frame::preview(vec![Face::Gesture(icon)]), None, start, 1500);
+            let pixels = |motion: &Motion, ms| {
+                draw(
+                    &font,
+                    motion,
+                    &layout,
+                    Colors(Palette::Aurora.values()),
+                    at(ms),
+                    Scale::default(),
+                )
+                .bytes
+            };
+            assert!(motion.advance(at(180)));
+            assert_eq!(motion.next, Some(at(180)));
+            assert_ne!(pixels(&motion, 180), pixels(&motion, 360));
+            assert!(motion.advance(at(480)));
+            assert_eq!(motion.next, Some(at(1500)));
+            assert_eq!(pixels(&motion, 480), pixels(&motion, 800));
         }
         Ok(())
     }

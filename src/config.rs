@@ -148,7 +148,9 @@ fn diagnostic(text: &str, error: toml::de::Error) -> String {
         Some("effect") => "cursor.effect expects ripple, pulse, flash or none",
         Some("mode") => "keyboard.mode expects shortcut, keyboard or history",
         Some("labels") => "keyboard.labels expects text, symbol or hybrid",
-        Some("enabled" | "ripples" | "hold" | "glow" | "allow_plain_keys") => "expected a boolean",
+        Some("enabled" | "ripples" | "gestures" | "hold" | "glow" | "allow_plain_keys") => {
+            "expected a boolean"
+        }
         Some("idle_timeout" | "fade_duration" | "effect_duration" | "display_duration") => {
             "expected non-negative integer milliseconds"
         }

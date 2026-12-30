@@ -75,7 +75,7 @@ Use `hudv config path` to locate the file, `hudv config default` for the bundled
 
 Use `hudv keyboard on`, `hudv keyboard off`, `hudv mouse on` or `hudv mouse off` for explicit runtime overrides. `hudv cursor status` reports the configured switch and backend state. Only an activity daemon accepts `hudv cursor on`, `hudv cursor off` and `hudv cursor toggle`. Existing `hudv toggle` commands still work.
 
-On compatible touchpads, the HUD interprets a short one-finger tap as a left click. Tap again within 180 ms and keep your finger down to show a held button while dragging. Two- and three-finger taps show right and middle clicks. Two-finger scrolling shows arrows in the direction of finger movement. Three- and four-finger swipes show the finger count and direction. Pinch in and out require separate contact positions. The HUD interprets raw events independently of compositor settings, including natural scrolling and button mappings.
+On compatible touchpads, the HUD interprets a short one-finger tap as a left click. Tap again within 180 ms and keep your finger down to show a held button while dragging. Two- and three-finger taps show right and middle clicks. Scroll, swipe and pinch indicators animate fingertip positions for 480 ms. Two-finger scrolling shows arrows in the direction of finger movement. Three- and four-finger swipes show the finger count and direction. Pinch in and out require separate contact positions. The HUD interprets raw events independently of compositor settings, including natural scrolling and button mappings.
 
 Copy [config/default.toml](config/default.toml) to `$XDG_CONFIG_HOME/hud-visualizer/config.toml` or `~/.config/hud-visualizer/config.toml`. Saving or running `hudv reload` applies valid changes and clears transient activity. Invalid edits retain the previous settings. Runtime profile and toggle selections survive reloads.
 
@@ -90,6 +90,7 @@ Copy [config/default.toml](config/default.toml) to `$XDG_CONFIG_HOME/hud-visuali
 | keyboard.enabled, mouse.enabled | Independent booleans |
 | cursor.enabled | Defaults to false. The minimal profile disables the halo unless overridden. |
 | cursor.ripples | Enable click effects (default true). |
+| cursor.gestures | Show small moving dots in the cursor color beside the pointer for scroll, swipe and pinch, even when the mouse panel is hidden (default true). |
 | cursor.hold, cursor.hold_opacity | Button tint during press and drag. Omitted hold follows ripples for compatibility. Fill opacity 0–1 (default 0.19). |
 | cursor.effect_duration | Click animation length, 1–5000 ms (default 350). |
 | cursor.glow_intensity | Glow multiplier 0–2 (default 1). |
@@ -130,7 +131,7 @@ Run `hudv benchmark 10 cursor` for synthetic halo motion at 60 scheduled updates
 
 With `hudv daemon --activity` running, use `hudv toggle cursor` in another terminal and check `hudv status`. To enable tracking at startup, set `enabled = true` under `[cursor]`. Tracking requires one seat, named wl_output v4 outputs at scale 1–2 and access to Wayland cursor-session metadata. The daemon experimentally routes one session per output (up to 16). Ambiguous ownership, rotated outputs and missing names disable tracking. Crossings, hotplug, mixed DPI and refresh rates need hardware testing. Standalone previews and diagnostics require a single output. Physical cursor buffers use the preferred surface scale. Hotspots round to the nearest logical pixel. Fractional alignment still needs hardware verification. If tracking is unavailable, the keyboard and mouse HUD can still run.
 
-Click effects use mouse button events even when the mouse panel is hidden. Set both `ripples = false` and `hold = false` for the ring alone. Movement and click modes still read buttons for visibility. The ring stays tinted while a button is held, including during a drag. The most recently pressed button still held determines the color. Each click effect stays at the latest known cursor position when the daemon processes the press. Rapid movement can offset it from the actual click. Up to four effects overlap.
+Click effects use mouse button events even when the mouse panel is hidden. Set `ripples = false`, `hold = false` and `gestures = false` for the ring alone. Movement and click modes still read buttons for visibility. The ring stays tinted while a button is held, including during a drag. The most recently pressed button still held determines the color. Each click effect stays at the latest known cursor position when the daemon processes the press. Rapid movement can offset it from the actual click. Up to four effects overlap.
 
 With the preview daemon (`hudv daemon`), use `hudv preview cursor right` to simulate a click at a fixed point without reading devices. Choose `left` (default), `right`, `middle`, `back` or `forward`.
 

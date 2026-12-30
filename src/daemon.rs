@@ -261,15 +261,16 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                 }
             }
             let clicks = cursor.tracking() && cfg.cursor.needs_buttons();
-            if access == Access::Allowed && (kb || mouse || clicks) {
-                match activity::devices(kb, mouse, clicks) {
+            let gestures = cursor.tracking() && cfg.cursor.gestures;
+            if access == Access::Allowed && (kb || mouse || clicks || gestures) {
+                match activity::devices(kb, mouse, clicks, gestures) {
                     Ok(found) => devices = found,
                     Err(_) => {
                         denied = true;
                         eprintln!("input unavailable, check device access")
                     }
                 }
-                if mouse || clicks {
+                if mouse || clicks || gestures {
                     pads = devices.iter().map(crate::touchpad::Pad::detect).collect();
                 }
                 activity.reset(devices.len());
@@ -575,6 +576,11 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                             }
                             if reset {
                                 break;
+                            }
+                            if cursor.tracking() {
+                                if let Some(Face::Gesture(icon)) = gesture.face() {
+                                    cursor.touchpad(icon, Instant::now());
+                                }
                             }
                             if mouse && gesture.face().is_some() {
                                 if let Some(frame) = activity.display(gesture.face(), kb) {

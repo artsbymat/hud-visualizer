@@ -4,6 +4,20 @@ use evdev::{
 };
 use std::time::{Duration, SystemTime};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Icon {
+    Swipe(usize, Direction),
+    PinchIn,
+    PinchOut,
+}
+
 #[derive(Default, Debug, PartialEq, Clone, Copy)]
 pub enum Gesture {
     #[default]
@@ -246,23 +260,26 @@ impl Stroke {
         if count == 1 {
             return Gesture::None;
         }
-        let direction = if x.abs() > y.abs() {
-            if x > 0. {
-                1
+        let face = Face::Gesture(if pinch {
+            if span > 0. {
+                Icon::PinchOut
             } else {
-                0
+                Icon::PinchIn
             }
-        } else if y > 0. {
-            3
         } else {
-            2
-        };
-        let face = match count {
-            2 if pinch => Face::Gesture(if span > 0. { "Pinch out" } else { "Pinch in" }),
-            2 => Face::Scroll(["Left", "Right", "Up", "Down"][direction]),
-            3 => Face::Gesture(["3F swipe ←", "3F swipe →", "3F swipe ↑", "3F swipe ↓"][direction]),
-            _ => Face::Gesture(["4F swipe ←", "4F swipe →", "4F swipe ↑", "4F swipe ↓"][direction]),
-        };
+            let direction = if x.abs() > y.abs() {
+                if x > 0. {
+                    Direction::Right
+                } else {
+                    Direction::Left
+                }
+            } else if y > 0. {
+                Direction::Down
+            } else {
+                Direction::Up
+            };
+            Icon::Swipe(count, direction)
+        });
         self.origin = point;
         if self.last.replace(face) == Some(face) {
             return Gesture::None;
@@ -346,21 +363,41 @@ mod tests {
     #[test]
     fn scroll_and_swipe_do_not_click_on_lift() {
         for (tool, axis, delta, face) in [
-            (K::BTN_TOOL_DOUBLETAP, A::ABS_Y, -60, Face::Scroll("Up")),
-            (K::BTN_TOOL_DOUBLETAP, A::ABS_Y, 60, Face::Scroll("Down")),
-            (K::BTN_TOOL_DOUBLETAP, A::ABS_X, -60, Face::Scroll("Left")),
-            (K::BTN_TOOL_DOUBLETAP, A::ABS_X, 60, Face::Scroll("Right")),
+            (
+                K::BTN_TOOL_DOUBLETAP,
+                A::ABS_Y,
+                -60,
+                Face::Gesture(Icon::Swipe(2, Direction::Up)),
+            ),
+            (
+                K::BTN_TOOL_DOUBLETAP,
+                A::ABS_Y,
+                60,
+                Face::Gesture(Icon::Swipe(2, Direction::Down)),
+            ),
+            (
+                K::BTN_TOOL_DOUBLETAP,
+                A::ABS_X,
+                -60,
+                Face::Gesture(Icon::Swipe(2, Direction::Left)),
+            ),
+            (
+                K::BTN_TOOL_DOUBLETAP,
+                A::ABS_X,
+                60,
+                Face::Gesture(Icon::Swipe(2, Direction::Right)),
+            ),
             (
                 K::BTN_TOOL_TRIPLETAP,
                 A::ABS_X,
                 60,
-                Face::Gesture("3F swipe →"),
+                Face::Gesture(Icon::Swipe(3, Direction::Right)),
             ),
             (
                 K::BTN_TOOL_QUADTAP,
                 A::ABS_Y,
                 -60,
-                Face::Gesture("4F swipe ↑"),
+                Face::Gesture(Icon::Swipe(4, Direction::Up)),
             ),
         ] {
             let mut p = pad();
@@ -390,9 +427,9 @@ mod tests {
             ],
         );
         for (a, b, face) in [
-            (140, 260, Face::Gesture("Pinch in")),
-            (100, 300, Face::Gesture("Pinch out")),
-            (150, 350, Face::Scroll("Right")),
+            (140, 260, Face::Gesture(Icon::PinchIn)),
+            (100, 300, Face::Gesture(Icon::PinchOut)),
+            (150, 350, Face::Gesture(Icon::Swipe(2, Direction::Right))),
         ] {
             assert_eq!(
                 frame(&mut p, &[(3, slot, 0), (3, x, a), (3, slot, 1), (3, x, b)]),

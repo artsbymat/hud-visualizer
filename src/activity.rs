@@ -17,7 +17,7 @@ pub enum Face {
     Key(u16),
     Mouse(usize),
     Scroll(&'static str),
-    Gesture(&'static str),
+    Gesture(crate::touchpad::Icon),
 }
 #[derive(Default)]
 struct State {
@@ -381,7 +381,12 @@ pub fn retain_keyboards(devices: &mut Vec<Device>, keyboard: bool, activity: &mu
     activity.sync_caps(devices);
 }
 
-pub fn devices(keyboard: bool, mouse: bool, cursor_clicks: bool) -> Result<Vec<Device>> {
+pub fn devices(
+    keyboard: bool,
+    mouse: bool,
+    cursor_clicks: bool,
+    gestures: bool,
+) -> Result<Vec<Device>> {
     let mut out = vec![];
     let mut found = [false; 2];
     for entry in fs::read_dir("/dev/input")? {
@@ -396,7 +401,8 @@ pub fn devices(keyboard: bool, mouse: bool, cursor_clicks: bool) -> Result<Vec<D
             continue;
         };
         if !(keyboard && capability(&bits, K::KEY_A)
-            || (mouse || cursor_clicks) && capability(&bits, K::BTN_LEFT))
+            || (mouse || cursor_clicks) && capability(&bits, K::BTN_LEFT)
+            || gestures && capability(&bits, K::BTN_TOOL_FINGER) && capability(&bits, K::BTN_TOUCH))
         {
             continue;
         }
@@ -415,7 +421,10 @@ pub fn devices(keyboard: bool, mouse: bool, cursor_clicks: bool) -> Result<Vec<D
         if let Some(keys) = device.supported_keys() {
             let kb = keyboard && keys.contains(K::KEY_A);
             let pointer = (mouse || cursor_clicks) && keys.contains(K::BTN_LEFT);
-            if kb || pointer {
+            if kb
+                || pointer
+                || (gestures && keys.contains(K::BTN_TOOL_FINGER) && keys.contains(K::BTN_TOUCH))
+            {
                 found[0] |= kb;
                 found[1] |= pointer;
                 out.push(device)
