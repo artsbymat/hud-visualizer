@@ -10,7 +10,10 @@ pub struct History {
 }
 
 fn action(face: &Face) -> bool {
-    matches!(face, Face::Key(_) | Face::Mouse(_) | Face::Scroll(_))
+    matches!(
+        face,
+        Face::Key(_) | Face::Mouse(_) | Face::Scroll(_) | Face::Gesture(_)
+    )
 }
 fn continues(previous: &Frame, next: &Frame) -> bool {
     if !previous.faces.iter().any(action) {
@@ -21,7 +24,10 @@ fn continues(previous: &Frame, next: &Frame) -> bool {
             || (!previous.pressed.is_empty()
                 && next.pressed.iter().all(|p| previous.pressed.contains(p))
                 && (next.pressed != previous.pressed
-                    || !next.faces.iter().any(|f| matches!(f, Face::Scroll(_)))));
+                    || !next
+                        .faces
+                        .iter()
+                        .any(|f| matches!(f, Face::Scroll(_) | Face::Gesture(_)))));
     }
     previous
         .pressed

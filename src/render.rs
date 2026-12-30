@@ -44,7 +44,7 @@ impl Colors {
             Face::Ctrl | Face::Mouse(0) => 0,
             Face::Super | Face::Mouse(1) => 1,
             Face::Shift | Face::Mouse(2) => 2,
-            Face::Alt | Face::Scroll(_) => 3,
+            Face::Alt | Face::Scroll(_) | Face::Gesture(_) => 3,
             Face::Key(1 | 111) | Face::Mouse(3) => 4,
             Face::Key(59..=68 | 87 | 88) | Face::Mouse(4) => 5,
             Face::Key(103 | 105 | 106 | 108) => 7,
@@ -121,7 +121,7 @@ fn stack(rows: &[&Image], position: Position) -> Image {
 
 fn width(face: Face) -> i32 {
     match face {
-        Face::Key(57) => 150,
+        Face::Gesture(_) | Face::Key(57) => 150,
         Face::Shift | Face::Key(14 | 15 | 28 | 96) => 90,
         _ => 60,
     }
@@ -266,6 +266,7 @@ fn draw(
         );
         match face {
             Face::Mouse(i) => canvas.mouse(cx, cy, i, ink, base),
+            Face::Gesture(label) => canvas.text(font, label, [cx, cy, 136], 23., ink),
             Face::Scroll(dir) => canvas.text(
                 font,
                 match dir {
@@ -473,6 +474,7 @@ mod tests {
         for face in (0..5)
             .map(Face::Mouse)
             .chain(["Up", "Down", "Left", "Right"].map(Face::Scroll))
+            .chain(["Pinch in", "Pinch out", "3F swipe →", "4F swipe ↑"].map(Face::Gesture))
         {
             let motion = Motion::begin(Frame::preview(vec![face]), None, start, 1500);
             let image = draw(

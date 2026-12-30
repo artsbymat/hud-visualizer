@@ -217,6 +217,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
     let mut controls = Controls::default();
     let mut tray = crate::tray::Tray::default();
     let mut devices = Vec::new();
+    let mut pads = Vec::new();
     let mut activity = Activity::default();
     activity.layout = if live {
         Layout::default()
@@ -247,6 +248,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             panel.clear();
             history.clear();
             devices.clear();
+            pads.clear();
             activity.reset(0);
             activity.mode = cfg.keyboard.mode;
             activity.allow_plain_keys = cfg.privacy.allow_plain_keys;
@@ -266,6 +268,9 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                         denied = true;
                         eprintln!("input unavailable, check device access")
                     }
+                }
+                if mouse || clicks {
+                    pads = devices.iter().map(crate::touchpad::Pad::detect).collect();
                 }
                 activity.reset(devices.len());
                 if kb {
@@ -395,6 +400,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         if cursor.dispatch(&ready[cursor_start..device_start]).is_err() {
             cursor.disable();
             if !mouse {
+                pads.clear();
                 activity::retain_keyboards(&mut devices, kb, &mut activity);
                 panel.clear();
                 history.clear();
@@ -514,6 +520,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                 panel.clear();
                 history.clear();
                 devices.clear();
+                pads.clear();
                 activity.reset(0);
             }
             reply = Some((stream, message));
@@ -533,25 +540,46 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                 match d.fetch_events() {
                     Ok(events) => {
                         let mut verified = false;
-                        for event in events {
-                            if activity::lost_sync(event) {
-                                reset = true;
+                        for raw in events {
+                            let gesture = pads
+                                .get_mut(index)
+                                .and_then(Option::as_mut)
+                                .map(|pad| pad.process(raw, raw.timestamp()))
+                                .unwrap_or_default();
+                            let (button, values) = gesture.buttons();
+                            let clicks = values
+                                .iter()
+                                .map(|&v| evdev::InputEvent::new(1, button.0, v));
+                            for event in clicks.chain(std::iter::once(raw)) {
+                                if activity::lost_sync(event) {
+                                    reset = true;
+                                    break;
+                                }
+                                if !verified
+                                    && (activity::needs_check(event) || gesture.face().is_some())
+                                {
+                                    if let Some(m) = &monitor {
+                                        if m.access(&cfg.privacy) != Access::Allowed {
+                                            reset = true;
+                                            break;
+                                        }
+                                    }
+                                    verified = true;
+                                }
+                                if cursor.tracking() && cfg.cursor.needs_buttons() {
+                                    cursor.input(index, event, cfg.colors);
+                                }
+                                if let Some(frame) = activity.feed(index, event, kb, mouse) {
+                                    push(frame)
+                                }
+                            }
+                            if reset {
                                 break;
                             }
-                            if !verified && activity::needs_check(event) {
-                                if let Some(m) = &monitor {
-                                    if m.access(&cfg.privacy) != Access::Allowed {
-                                        reset = true;
-                                        break;
-                                    }
+                            if mouse && gesture.face().is_some() {
+                                if let Some(frame) = activity.display(gesture.face(), kb) {
+                                    push(frame)
                                 }
-                                verified = true;
-                            }
-                            if cursor.tracking() && cfg.cursor.needs_buttons() {
-                                cursor.input(index, event, cfg.colors);
-                            }
-                            if let Some(frame) = activity.feed(index, event, kb, mouse) {
-                                push(frame)
                             }
                         }
                     }
@@ -591,6 +619,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         if draw_cursor && cursor.draw(now).is_err() {
             cursor.disable();
             if !mouse {
+                pads.clear();
                 activity::retain_keyboards(&mut devices, kb, &mut activity);
                 panel.clear();
                 history.clear();

@@ -16,6 +16,7 @@ mod render;
 mod session;
 mod surface;
 mod theme;
+mod touchpad;
 mod tray;
 use std::{
     env,

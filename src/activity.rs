@@ -17,6 +17,7 @@ pub enum Face {
     Key(u16),
     Mouse(usize),
     Scroll(&'static str),
+    Gesture(&'static str),
 }
 #[derive(Default)]
 struct State {
@@ -284,6 +285,9 @@ impl Activity {
             }
             _ => return None,
         };
+        self.display(action, keyboard)
+    }
+    pub fn display(&mut self, action: Option<Face>, keyboard: bool) -> Option<Frame> {
         let mut faces = Vec::new();
         if keyboard {
             faces.extend(MOD_FACES.into_iter().filter(|f| self.held(*f)))

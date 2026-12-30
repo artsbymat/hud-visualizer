@@ -75,6 +75,8 @@ Use `hudv config path` to locate the file, `hudv config default` for the bundled
 
 Use `hudv keyboard on`, `hudv keyboard off`, `hudv mouse on` or `hudv mouse off` for explicit runtime overrides. `hudv cursor status` reports the configured switch and backend state. Only an activity daemon accepts `hudv cursor on`, `hudv cursor off` and `hudv cursor toggle`. Existing `hudv toggle` commands still work.
 
+On compatible touchpads, the HUD interprets a short one-finger tap as a left click. Tap again within 180 ms and keep your finger down to show a held button while dragging. Two- and three-finger taps show right and middle clicks. Two-finger scrolling shows arrows in the direction of finger movement. Three- and four-finger swipes show the finger count and direction. Pinch in and out require separate contact positions. The HUD interprets raw events independently of compositor settings, including natural scrolling and button mappings.
+
 Copy [config/default.toml](config/default.toml) to `$XDG_CONFIG_HOME/hud-visualizer/config.toml` or `~/.config/hud-visualizer/config.toml`. Saving or running `hudv reload` applies valid changes and clears transient activity. Invalid edits retain the previous settings. Runtime profile and toggle selections survive reloads.
 
 | Setting | Values |
