@@ -192,7 +192,7 @@ Verify both files before installing.
 
 ```sh
 sha256sum -c SHA256SUMS
-sudo pacman -U ./hud-visualizer-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./hud-visualizer-0.1.1-1-x86_64.pkg.tar.zst
 ```
 
 To rebuild from a Git checkout, run the following from the repository root
