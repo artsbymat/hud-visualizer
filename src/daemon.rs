@@ -226,6 +226,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
     };
     let mut panel = Panels::default();
     let mut cursor = Cursor::default();
+    let mut spotlight: Option<crate::spotlight::Spotlight> = None;
     let mut history = History::default();
     let mut commits = 0u64;
     let mut font = None;
@@ -259,6 +260,9 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                 if access == Access::Allowed && !controls.paused && controls.cursor_enabled(&cfg) {
                     cursor.start(m, &cfg.privacy);
                 }
+            }
+            if controls.paused || access != Access::Allowed {
+                spotlight = None;
             }
             let clicks = cursor.tracking() && cfg.cursor.needs_buttons();
             let gestures = cursor.tracking() && cfg.cursor.gestures;
@@ -294,6 +298,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                 keyboard,
                 mouse: mouse_selected,
                 cursor: live && controls.cursor_enabled(&cfg),
+                spotlight: spotlight.is_some(),
                 suppressed: live && access != Access::Allowed,
                 error: failed || denied || cursor.status() == "unavailable",
                 profile: controls.profile.unwrap_or(cfg.profile),
@@ -317,6 +322,10 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         panel.poll(&mut fds);
         let cursor_start = fds.len();
         cursor.poll(&mut fds);
+        let spot_start = fds.len();
+        if let Some(spot) = &spotlight {
+            spot.poll(&mut fds);
+        }
         let device_start = fds.len();
         fds.extend(devices.iter().map(|d| PollFd::new(d, PollFlags::IN)));
         let timeout = history
@@ -325,6 +334,12 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             .into_iter()
             .chain(reload_at)
             .chain(cursor.next(Instant::now()))
+            .chain(
+                spotlight
+                    .as_ref()
+                    .filter(|spot| spot.dirty())
+                    .map(|_| Instant::now()),
+            )
             .min()
             .map(|end: Instant| Timespec::try_from(end.saturating_duration_since(Instant::now())))
             .transpose()?;
@@ -398,7 +413,13 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
             reset = true;
             continue;
         }
-        if cursor.dispatch(&ready[cursor_start..device_start]).is_err() {
+        if spotlight
+            .as_mut()
+            .is_some_and(|spot| spot.dispatch(&ready[spot_start..device_start]).is_err())
+        {
+            spotlight = None;
+        }
+        if cursor.dispatch(&ready[cursor_start..spot_start]).is_err() {
             cursor.disable();
             if !mouse {
                 pads.clear();
@@ -429,14 +450,26 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                     reset = false;
                     format!(
                         "paused={} profile={:?} keyboard={kb} mouse={mouse} capture={} visible={} \
-                         cursor={} session={access:?} input_unavailable={denied} reload_error={failed} xkb={} commits={commits}",
+                         cursor={} spotlight={} session={access:?} input_unavailable={denied} reload_error={failed} xkb={} commits={commits}",
                         controls.paused,
                         controls.profile.unwrap_or(cfg.profile),
                         live && !devices.is_empty(),
                         panel.visible(),
                         cursor.status(),
+                        spotlight.is_some(),
                         activity.layout.mapped()
                     )
+                }
+                cmd if live
+                    && (cmd.starts_with("v1 spotlight ") || cmd == "v1 toggle spotlight") =>
+                {
+                    reset = false;
+                    let monitor = monitor.as_ref().ok_or("missing monitor")?;
+                    let allowed = !controls.paused && access == Access::Allowed;
+                    crate::spotlight::command(&mut spotlight, cmd, monitor, &cfg.privacy, allowed)
+                        .unwrap_or_else(|_| {
+                            "error: check spotlight radius, session and compositor access".into()
+                        })
                 }
                 "v1 cursor status" => {
                     reset = false;
@@ -517,6 +550,9 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                 },
             };
             if reset {
+                if controls.paused {
+                    spotlight = None;
+                }
                 cursor = Cursor::default();
                 panel.clear();
                 history.clear();
@@ -626,7 +662,8 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
         }
         let draw_cursor = cursor.next(now).is_some_and(|end| end <= now);
         let draw_panel = panel.advance(&mut history, now);
-        if draw_cursor || (draw_panel && !history.rows.is_empty()) {
+        let draw_spot = spotlight.as_ref().is_some_and(|spot| spot.dirty());
+        if draw_spot || draw_cursor || (draw_panel && !history.rows.is_empty()) {
             if let Some(m) = &mut monitor {
                 if m.drain(&cfg.privacy, access)? || m.access(&cfg.privacy) != Access::Allowed {
                     if let Some((mut stream, _)) = reply {
@@ -635,6 +672,12 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                     reset = true;
                     continue;
                 }
+            }
+        }
+        if draw_spot && spotlight.as_mut().is_some_and(|spot| spot.draw().is_err()) {
+            spotlight = None;
+            if let Some((_, message)) = &mut reply {
+                *message = "error: spotlight unavailable".into();
             }
         }
         if draw_cursor && cursor.draw(now).is_err() {
@@ -696,7 +739,8 @@ pub fn run(args: &[String]) -> Result<()> {
         println!(
             "hudv [daemon [--activity]]
 hudv status | pause | resume | preview [history] | reload | stop
-hudv toggle [keyboard|mouse|cursor]
+hudv toggle [keyboard|mouse|cursor|spotlight]
+hudv spotlight on|off|toggle|status|<radius 48..600>
 hudv config check|path|default|show
 hudv keyboard on|off
 hudv mouse on|off

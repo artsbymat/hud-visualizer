@@ -94,6 +94,7 @@ impl Probe {
 
 #[derive(Default)]
 struct Output {
+    size: Point,
     name: String,
     scale: f64,
     inside: bool,
@@ -290,6 +291,7 @@ fn connect(
             .find(|o| o.name == *name)
             .ok_or("cursor output mismatch")?;
         state.outputs[i].scale = spec.scale;
+        state.outputs[i].size = logical((spec.width as i32, spec.height as i32), spec.scale);
         let source = sources.create_source(output, q, ());
         manager.create_pointer_cursor_session(&source, &pointer, q, i);
     }
@@ -325,6 +327,10 @@ impl Tracker {
         self.state
             .current
             .map(|i| self.state.outputs[i].name.as_str())
+    }
+    pub fn screen(&self) -> Option<(&str, Point)> {
+        let output = self.state.outputs.get(self.state.current?)?;
+        Some((&output.name, output.size))
     }
     pub fn position(&self) -> Option<Point> {
         self.state.last
@@ -617,11 +623,13 @@ fn output_sessions_use_local_coordinates_and_reject_ambiguous_ownership() {
     let mut p = Probe {
         outputs: vec![
             Output {
+                size: (1920, 1080),
                 name: "left".into(),
                 scale: 1.5,
                 inside: false,
             },
             Output {
+                size: (1920, 1080),
                 name: "above".into(),
                 scale: 1.,
                 inside: false,

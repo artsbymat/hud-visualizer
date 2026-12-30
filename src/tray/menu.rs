@@ -87,6 +87,12 @@ fn rows(s: State) -> Vec<Row> {
             ..row(5, "Cursor", "toggle cursor").check(0, s.cursor)
         },
     ];
+    if s.live {
+        rows.push(Row {
+            enabled: !s.paused && !s.suppressed,
+            ..row(55, "Spotlight", "toggle spotlight").check(0, s.spotlight)
+        });
+    }
     if !s.live {
         rows.push(Row {
             enabled: !s.paused && (s.keyboard || s.mouse),
@@ -311,6 +317,7 @@ mod tests {
             keyboard: true,
             mouse: false,
             cursor: true,
+            spotlight: false,
             profile: Profile::Tutorial,
             visibility: Visibility::Movement,
             shape: Shape::Squircle,
@@ -325,6 +332,9 @@ mod tests {
         assert!(rows
             .iter()
             .any(|r| r.command == "toggle cursor" && r.enabled && r.checked == Some(true)));
+        assert!(rows
+            .iter()
+            .any(|r| r.command == "toggle spotlight" && r.enabled && r.checked == Some(false)));
         for id in [10, 20, 30, 40] {
             assert_eq!(
                 rows.iter()

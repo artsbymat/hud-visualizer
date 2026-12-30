@@ -88,6 +88,8 @@ pub struct CursorOutput {
     x: i32,
     y: i32,
     pub scale: f64,
+    pub width: u32,
+    pub height: u32,
     transform: u8,
 }
 pub fn cursor_outputs() -> Result<Vec<CursorOutput>> {

@@ -87,6 +87,9 @@ fn control_lifecycle() {
     assert!(s.ok("daemon").contains("already running"));
     assert!(s.ok("cursor status").contains("cursor=off"));
     assert!(!s.request("cursor on").status.success());
+    for command in ["spotlight on", "toggle spotlight"] {
+        assert!(!s.request(command).status.success());
+    }
     s.ok("keyboard off");
     s.ok("mouse off");
     assert!(s.ok("status").contains("keyboard=false mouse=false"));

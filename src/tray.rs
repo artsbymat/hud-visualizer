@@ -37,6 +37,7 @@ pub struct State {
     pub keyboard: bool,
     pub mouse: bool,
     pub cursor: bool,
+    pub spotlight: bool,
     pub profile: Profile,
     pub visibility: Visibility,
     pub shape: Shape,

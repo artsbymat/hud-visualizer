@@ -65,9 +65,16 @@ Example Hyprland bindings for configurations using hyprlang and a PATH containin
 bind = SUPER SHIFT, H, exec, hudv toggle
 bind = SUPER SHIFT, K, exec, hudv toggle keyboard
 bind = SUPER SHIFT, M, exec, hudv toggle mouse
+bind = SUPER SHIFT, S, exec, hudv spotlight toggle
 ```
 
 The optional [user unit](packaging/hudv.service) starts preview only. Copy it to `~/.config/systemd/user/`, run `systemctl --user daemon-reload` and start it with `systemctl --user start hudv.service` in a graphical session with WAYLAND_DISPLAY imported into the user manager. Use one startup method. Stop with `systemctl --user stop hudv.service`. To uninstall, remove the copied unit, reload the user manager and run `cargo uninstall hud-visualizer`.
+
+## Spotlight
+
+Run `hudv daemon --activity` and choose Spotlight in the tray or use `hudv spotlight toggle`. Spotlight dims the pointer's monitor by 65% outside a soft circle. It passes clicks through and works independently of the cursor halo.
+
+Use `hudv spotlight 240` to set the radius in logical pixels (48–600, default 180). The command also accepts `on`, `off` and `status`. Pausing, losing session access or stopping the daemon turns Spotlight off. It requires cursor metadata access, Wayland viewporter and fractional scale support.
 
 ## Configuration
 

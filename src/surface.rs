@@ -220,6 +220,16 @@ impl Halo {
     pub fn cursor(side: i32) -> Result<Self> {
         Self::map((side, side), None, true, None, CURSOR_LAYER)
     }
+    pub fn spotlight(size: Point, output: &str) -> Result<Self> {
+        let layer = Self::map(size, None, false, Some((output, size)), CURSOR_LAYER)?;
+        if layer.viewport.is_none() {
+            return Err("spotlight requires viewporter".into());
+        }
+        Ok(layer)
+    }
+    pub fn mask(&mut self, image: crate::render::Image) -> Result<()> {
+        self.submit(image, self.bounds)
+    }
     pub fn cursor_layer(side: i32, output: Option<&str>) -> Result<Self> {
         Self::map(
             (side, side),
@@ -440,6 +450,9 @@ impl Halo {
             self.bounds,
             self.viewport.is_some(),
         );
+        self.submit(image, logical)
+    }
+    fn submit(&mut self, image: crate::render::Image, logical: Point) -> Result<()> {
         let size = (image.scale.px(image.width), image.scale.px(image.height));
         if self.logical != logical || self.buffer.is_none() || image.scale != self.rendered_scale {
             self.logical = logical;

@@ -15,6 +15,7 @@ mod pointer;
 mod position;
 mod render;
 mod session;
+mod spotlight;
 mod surface;
 mod theme;
 mod touchpad;
