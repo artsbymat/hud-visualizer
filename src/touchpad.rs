@@ -150,6 +150,15 @@ impl Pad {
         Gesture::None
     }
 
+    pub fn contact(&self) -> Option<[f64; 2]> {
+        self.touching.then(|| {
+            [
+                self.pos[0] as f64 / self.limit[0] as f64,
+                self.pos[1] as f64 / self.limit[1] as f64,
+            ]
+        })
+    }
+
     // Measure the centroid and two-finger separation in units of the tap tolerance.
     fn sample(&self) -> (usize, [f64; 3]) {
         let scale = |p: [i32; 2]| {

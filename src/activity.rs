@@ -21,6 +21,7 @@ pub enum Face {
 }
 #[derive(Default)]
 struct State {
+    pointer: crate::pointer::Pointer,
     mods: Vec<(K, Modifier)>,
     held: Vec<Face>,
     wheel: [i64; 2],
@@ -34,6 +35,7 @@ pub struct Frame {
     pub faces: Vec<Face>,
     pub pressed: Vec<Face>,
     pub repeats: u16,
+    pub drag: Option<crate::pointer::Action>,
     pub letters: Vec<(u16, LetterModifiers)>,
 }
 impl Frame {
@@ -157,6 +159,37 @@ impl Activity {
             .copied()
             .filter(|f| self.held(*f))
             .collect();
+        Some(self.frame.clone())
+    }
+    pub fn pointer(&mut self, id: usize) -> &mut crate::pointer::Pointer {
+        &mut self.states[id].pointer
+    }
+    pub fn feed_pointer(
+        &mut self,
+        id: usize,
+        event: InputEvent,
+        kb: bool,
+        mouse: bool,
+        change: Option<crate::pointer::Change>,
+    ) -> Option<Frame> {
+        use crate::pointer::Action;
+        let frame = self.feed(id, event, kb, mouse);
+        let Some(change) = change.filter(|_| mouse) else {
+            return frame;
+        };
+        let face = Face::Mouse(change.button);
+        if change.action == Action::Drag {
+            self.display(Some(face), kb)?;
+        } else if !self.frame.faces.contains(&face) {
+            return frame;
+        }
+        match change.action {
+            Action::Count(n) => self.frame.repeats = n,
+            Action::Drag | Action::Drop => {
+                self.frame.repeats = 1;
+                self.frame.drag = Some(change.action);
+            }
+        }
         Some(self.frame.clone())
     }
     pub fn feed(&mut self, id: usize, e: InputEvent, keyboard: bool, mouse: bool) -> Option<Frame> {
@@ -340,6 +373,7 @@ impl Activity {
             faces,
             pressed: Vec::new(),
             repeats: 1,
+            drag: None,
         };
         self.refresh()
     }

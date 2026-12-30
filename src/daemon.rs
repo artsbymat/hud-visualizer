@@ -547,6 +547,10 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                                 .and_then(Option::as_mut)
                                 .map(|pad| pad.process(raw, raw.timestamp()))
                                 .unwrap_or_default();
+                            let contact = pads
+                                .get(index)
+                                .and_then(Option::as_ref)
+                                .and_then(crate::touchpad::Pad::contact);
                             let (button, values) = gesture.buttons();
                             let clicks = values
                                 .iter()
@@ -556,8 +560,14 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                                     reset = true;
                                     break;
                                 }
+                                let change =
+                                    activity
+                                        .pointer(index)
+                                        .update(event, raw.timestamp(), contact);
                                 if !verified
-                                    && (activity::needs_check(event) || gesture.face().is_some())
+                                    && (activity::needs_check(event)
+                                        || gesture.face().is_some()
+                                        || change.is_some())
                                 {
                                     if let Some(m) = &monitor {
                                         if m.access(&cfg.privacy) != Access::Allowed {
@@ -569,8 +579,13 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                                 }
                                 if cursor.tracking() && cfg.cursor.needs_buttons() {
                                     cursor.input(index, event, cfg.colors);
+                                    if let Some(change) = change {
+                                        cursor.interaction(index, change, cfg.colors);
+                                    }
                                 }
-                                if let Some(frame) = activity.feed(index, event, kb, mouse) {
+                                if let Some(frame) =
+                                    activity.feed_pointer(index, event, kb, mouse, change)
+                                {
                                     push(frame)
                                 }
                             }

@@ -380,6 +380,8 @@ impl Badge {
 }
 
 struct Click {
+    count: u16,
+    owner: Option<(usize, usize)>,
     output: Option<String>,
     origin: Point,
     color: u32,
@@ -402,7 +404,11 @@ impl Click {
         };
         let t = now.saturating_duration_since(self.start).as_secs_f32()
             / style.lifetime().as_secs_f32();
-        layer.replace(effect_frame(style, self.color, t, layer.scale()))
+        let mut image = effect_frame(style, self.color, t, layer.scale());
+        if self.count > 1 {
+            raster::click_dots(&mut image, style, self.color, self.count, t);
+        }
+        layer.replace(image)
     }
 }
 
@@ -417,9 +423,11 @@ pub struct Cursor {
     badge: Option<Badge>,
     ring: Option<Halo>,
     submitted: Option<(Point, Option<u32>, u8)>,
+    submitted_drag: bool,
     visibility: VisibilityState,
     point: Option<Point>,
     held: Vec<(usize, usize, u32)>,
+    dragging: Vec<(usize, usize)>,
     clicks: VecDeque<Click>,
     unavailable: bool,
 }
@@ -527,6 +535,32 @@ impl Cursor {
             layer,
         });
     }
+    pub fn interaction(&mut self, id: usize, change: crate::pointer::Change, colors: Colors) {
+        use crate::pointer::Action;
+        let button = change.button;
+        let key = (id, button);
+        for click in &mut self.clicks {
+            if click.owner == Some(key) {
+                click.count = 1;
+            }
+        }
+        match change.action {
+            Action::Count(n) if n > 1 && self.position().is_some() => {
+                if let Some(click) = self.clicks.back_mut() {
+                    click.count = n;
+                    click.owner = Some(key);
+                }
+            }
+            Action::Drag if self.held.iter().any(|&(device, k, _)| (device, k) == key) => {
+                self.dragging.push(key);
+            }
+            Action::Drop if self.dragging.contains(&key) => {
+                self.dragging.retain(|&held| held != key);
+                self.click(button, colors, Instant::now());
+            }
+            _ => (),
+        }
+    }
     pub fn input(&mut self, device: usize, event: evdev::InputEvent, colors: Colors) {
         self.input_at(device, event, colors, Instant::now());
     }
@@ -566,6 +600,8 @@ impl Cursor {
             self.clicks.pop_front();
         }
         self.clicks.push_back(Click {
+            count: 1,
+            owner: None,
             output: self.output.clone(),
             origin,
             color: self.style.button_color(button, colors),
@@ -603,8 +639,12 @@ impl Cursor {
                 (point, self.tint(now), alpha)
             })
     }
+    fn is_dragging(&self) -> bool {
+        !self.dragging.is_empty() && self.style.hold.unwrap_or(self.style.ripples)
+    }
     fn dirty(&self) -> bool {
         self.ring.as_ref().is_some_and(Halo::needs_redraw)
+            || (self.ring.is_some() && self.submitted_drag != self.is_dragging())
     }
     pub fn next(&self, now: Instant) -> Option<Instant> {
         if self.style.opacity == 0. {
@@ -721,6 +761,7 @@ impl Cursor {
             self.badge = None;
             self.clicks.clear();
             self.held.clear();
+            self.dragging.clear();
         }
     }
     pub fn draw(&mut self, now: Instant) -> Result<()> {
@@ -735,6 +776,7 @@ impl Cursor {
             if (self.submitted != Some(target) || self.dirty())
                 && !self.ring.as_ref().is_some_and(Halo::pending)
             {
+                let dragging = self.is_dragging();
                 let ring = match &mut self.ring {
                     Some(layer) => layer,
                     None => self.ring.insert(Halo::cursor_layer(
@@ -743,13 +785,15 @@ impl Cursor {
                     )?),
                 };
                 ring.center(target.0);
-                if ring.needs_redraw()
+                if dragging != self.submitted_drag
+                    || ring.needs_redraw()
                     || self
                         .submitted
                         .is_none_or(|last| last.1 != target.1 || last.2 != target.2)
                 {
-                    let bytes = raster(
+                    let bytes = raster::ring_pixels(
                         &self.style,
+                        dragging,
                         target.1.unwrap_or(self.style.idle),
                         target.1.is_some(),
                         target.2,
@@ -765,6 +809,7 @@ impl Cursor {
                     ring.commit_position()?;
                 }
                 self.submitted = Some(target);
+                self.submitted_drag = dragging;
             }
         } else {
             self.ring = None;
@@ -789,6 +834,55 @@ mod tests {
     use crate::theme::Palette;
     use evdev::InputEvent;
 
+    #[test]
+    fn repeated_clicks_become_drag_then_drop_in_both_views() {
+        use crate::{activity::Activity, pointer::Action};
+        use std::time::SystemTime;
+        let colors = Colors(Palette::Aurora.values());
+        let mut cursor = Cursor::default();
+        cursor.observe(Some((100, 100)), Instant::now());
+        let mut activity = Activity::default();
+        activity.reset(2);
+        let mut send = |cursor: &mut Cursor, id, ms, ty, code, value| {
+            let event = InputEvent::new(ty, code, value);
+            let change = activity.pointer(id).update(
+                event,
+                SystemTime::UNIX_EPOCH + Duration::from_millis(ms),
+                None,
+            );
+            cursor.input(id, event, colors);
+            if let Some(change) = change {
+                cursor.interaction(id, change, colors);
+            }
+            activity
+                .feed_pointer(id, event, true, true, change)
+                .unwrap()
+        };
+        for n in 1..=3u16 {
+            let ms = u64::from(n) * 100;
+            assert_eq!(send(&mut cursor, 0, ms, 1, 272, 1).repeats, n);
+            assert_eq!(cursor.clicks.back().unwrap().count, n);
+            if n < 3 {
+                let frame = send(&mut cursor, 0, ms + 30, 1, 272, 0);
+                assert_eq!(frame.repeats, n);
+                assert_eq!(frame.drag, None);
+            }
+        }
+        let drag = send(&mut cursor, 0, 320, 2, 0, 10);
+        assert_eq!(drag.drag, Some(Action::Drag));
+        assert_eq!(drag.repeats, 1);
+        assert!(cursor.is_dragging());
+        assert!(cursor.clicks.iter().all(|c| c.count == 1));
+        cursor.observe(Some((150, 120)), Instant::now());
+        let release = send(&mut cursor, 0, 410, 1, 272, 0);
+        assert_eq!(release.drag, Some(Action::Drop));
+        assert!(release.pressed.is_empty());
+        assert!(!cursor.is_dragging());
+        assert_eq!(cursor.clicks.back().unwrap().origin, (150, 120));
+        assert_eq!(send(&mut cursor, 0, 450, 1, 272, 1).repeats, 1);
+        send(&mut cursor, 0, 490, 1, 272, 0);
+        assert_eq!(send(&mut cursor, 1, 540, 1, 272, 1).repeats, 1);
+    }
     #[test]
     fn touchpad_badge_tracks_edges_and_clears_on_exit() {
         let now = Instant::now();

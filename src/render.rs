@@ -441,15 +441,15 @@ fn draw(
         }
         x += width + 12;
     }
-    if frame.repeats > 1 {
+    let label = match frame.drag {
+        Some(crate::pointer::Action::Drag) => Some("Drag".to_owned()),
+        Some(crate::pointer::Action::Drop) => Some("Drop".to_owned()),
+        _ if frame.repeats > 1 => Some(format!("×{}", frame.repeats)),
+        _ => None,
+    };
+    if let Some(label) = label {
         canvas.solid([w - 49, 5, 44, 17, 8], 0xff10131b);
-        canvas.text(
-            font,
-            &format!("×{}", frame.repeats),
-            [w - 27, 13, 38],
-            13.,
-            0xffffffff,
-        );
+        canvas.text(font, &label, [w - 27, 13, 38], 13., 0xffffffff);
     }
     let mut bytes = vec![0; canvas.pixels.len() * 4];
     for (pixel, source) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(canvas.pixels) {

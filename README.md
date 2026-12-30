@@ -75,6 +75,10 @@ Use `hudv config path` to locate the file, `hudv config default` for the bundled
 
 Use `hudv keyboard on`, `hudv keyboard off`, `hudv mouse on` or `hudv mouse off` for explicit runtime overrides. `hudv cursor status` reports the configured switch and backend state. Only an activity daemon accepts `hudv cursor on`, `hudv cursor off` and `hudv cursor toggle`. Existing `hudv toggle` commands still work.
 
+The mouse panel shows ×2 or ×3 for consecutive presses of the same button on one device within 350 ms of each other. The fourth press starts a new sequence. Movement of at least eight raw mouse counts or about 3 mm on a calibrated touchpad interrupts the sequence. With a button held, that movement shows Drag until release, then Drop. Drop indicates a release after movement. The HUD cannot tell whether an application accepted an item.
+
+With cursor effects enabled, repeated clicks show two or three dots. The hold ring thickens while dragging and the configured click effect plays at the release position.
+
 On compatible touchpads, the HUD interprets a short one-finger tap as a left click. Tap again within 180 ms and keep your finger down to show a held button while dragging. Two- and three-finger taps show right and middle clicks. Scroll, swipe and pinch indicators animate fingertip positions for 480 ms. Two-finger scrolling shows arrows in the direction of finger movement. Three- and four-finger swipes show the finger count and direction. Pinch in and out require separate contact positions. The HUD interprets raw events independently of compositor settings, including natural scrolling and button mappings.
 
 Copy [config/default.toml](config/default.toml) to `$XDG_CONFIG_HOME/hud-visualizer/config.toml` or `~/.config/hud-visualizer/config.toml`. Saving or running `hudv reload` applies valid changes and clears transient activity. Invalid edits retain the previous settings. Runtime profile and toggle selections survive reloads.

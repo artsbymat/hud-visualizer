@@ -11,6 +11,7 @@ mod input;
 mod layout;
 mod motion;
 mod panels;
+mod pointer;
 mod position;
 mod render;
 mod session;

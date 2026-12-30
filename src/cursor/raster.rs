@@ -27,6 +27,21 @@ pub(crate) fn raster(
     alpha: u8,
     scale: Scale,
 ) -> Vec<u8> {
+    ring_pixels(style, false, color, active, alpha, scale)
+}
+pub(super) fn ring_pixels(
+    style: &Settings,
+    dragging: bool,
+    color: u32,
+    active: bool,
+    alpha: u8,
+    scale: Scale,
+) -> Vec<u8> {
+    let thickness = if dragging {
+        (style.thickness + 3).min(style.size / 3)
+    } else {
+        style.thickness
+    };
     let side = scale.px(style.side());
     let factor = side as f32 / style.side() as f32;
     let mut bytes = Vec::with_capacity((side * side * 4) as usize);
@@ -47,7 +62,7 @@ pub(crate) fn raster(
             let ambient = glow(10., 13., 0.565);
             let inner = glow(6., 5., 0.855);
             let stroke = (depth * factor + 0.5)
-                .min((style.thickness as f32 - depth) * factor + 0.5)
+                .min((thickness as f32 - depth) * factor + 0.5)
                 .clamp(0., 1.);
             let fill = if depth <= 0. {
                 0.
@@ -141,5 +156,27 @@ fn maximum_glow_and_waves_fit_all_shapes() {
         assert!(wave.bytes[..wave.width as usize * 4]
             .iter()
             .all(|b| *b == 0));
+    }
+}
+
+pub(super) fn click_dots(image: &mut Image, style: &Settings, color: u32, count: u16, t: f32) {
+    let side = image.scale.px(image.width);
+    let scale = side as f32 / image.width as f32;
+    let radius = style.size as f32 / 2.;
+    for index in 0..count {
+        let cx = side as f32 / 2. + (index as f32 - (count - 1) as f32 / 2.) * 7. * scale;
+        let cy = side as f32 / 2. - (radius * 0.65) * scale;
+        let r = 2.5 * scale;
+        for y in ((cy - r - 1.) as i32).max(0)..((cy + r + 1.).ceil() as i32).min(side) {
+            for x in ((cx - r - 1.) as i32).max(0)..((cx + r + 1.).ceil() as i32).min(side) {
+                let coverage =
+                    (r + 0.5 - (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy)).clamp(0., 1.);
+                let alpha = (255. * style.opacity * coverage * (1. - t * t)).round() as u32;
+                let offset = ((y * side + x) * 4) as usize;
+                if alpha > 0 {
+                    image.bytes[offset..offset + 4].copy_from_slice(&premultiply(color, alpha));
+                }
+            }
+        }
     }
 }
