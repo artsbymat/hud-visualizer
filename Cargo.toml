@@ -1,6 +1,6 @@
 [package]
 name = "hud-visualizer"
-version = "0.1.1"
+version = "0.1.2"
 authors = ["Rahmat Ardiansyah <artsbymat@gmail.com>"]
 repository = "https://github.com/artsbymat/hud-visualizer"
 edition = "2021"

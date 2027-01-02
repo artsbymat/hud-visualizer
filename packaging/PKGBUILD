@@ -1,6 +1,6 @@
 # Maintainer: Rahmat Ardiansyah <artsbymat@gmail.com>
 pkgname=hud-visualizer
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 url="https://github.com/artsbymat/hud-visualizer"
 license=(MIT)
@@ -11,7 +11,7 @@ makedepends=('cargo' 'pkgconf')
 checkdepends=('desktop-file-utils')
 optdepends=('xdg-utils: open configuration from the tray')
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('b5cd07f4c28e75fbf36e110dca470d43fc6eaeb7ce3afc8ee01725d2c83245e0')
+sha256sums=('57a8d3f11bd5e19238b134964b3bc3774318990ca342a41b2b91a115b029620d')
 
 build() {
     cd "$pkgname-$pkgver"
