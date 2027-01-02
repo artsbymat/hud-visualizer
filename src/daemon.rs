@@ -602,7 +602,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                                         .update(event, raw.timestamp(), contact);
                                 if !verified
                                     && (activity::needs_check(event)
-                                        || gesture.face().is_some()
+                                        || gesture.cursor_icon().is_some()
                                         || change.is_some())
                                 {
                                     if let Some(m) = &monitor {
@@ -647,7 +647,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                                 break;
                             }
                             if cursor.tracking() {
-                                if let Some(Face::Gesture(icon)) = gesture.face() {
+                                if let Some(icon) = gesture.cursor_icon() {
                                     cursor.show_gesture(icon, Instant::now());
                                 }
                             }

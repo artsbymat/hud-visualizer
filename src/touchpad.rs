@@ -25,6 +25,7 @@ pub enum Gesture {
     Tap(K),
     Drag(bool),
     Show(Face),
+    ScrollRepeat(Direction),
 }
 impl Gesture {
     pub fn buttons(self) -> (K, &'static [i32]) {
@@ -33,6 +34,13 @@ impl Gesture {
             Self::Drag(true) => (K::BTN_LEFT, &[1]),
             Self::Drag(false) => (K::BTN_LEFT, &[0]),
             _ => (K::BTN_LEFT, &[]),
+        }
+    }
+    pub fn cursor_icon(self) -> Option<Icon> {
+        match self {
+            Self::ScrollRepeat(dir) => Some(Icon::Swipe(2, dir)),
+            Self::Show(Face::Gesture(icon)) => Some(icon),
+            _ => None,
         }
     }
     pub fn face(self) -> Option<Face> {
@@ -291,6 +299,9 @@ impl Stroke {
         });
         self.origin = point;
         if self.last.replace(face) == Some(face) {
+            if let Face::Gesture(Icon::Swipe(2, dir)) = face {
+                return Gesture::ScrollRepeat(dir);
+            }
             return Gesture::None;
         }
         Gesture::Show(face)
@@ -412,6 +423,11 @@ mod tests {
             let mut p = pad();
             frame(&mut p, &[(1, K::BTN_TOUCH.0, 1), (1, tool.0, 1)]);
             assert_eq!(frame(&mut p, &[(3, axis.0, delta)]), Gesture::Show(face));
+            let repeat = frame(&mut p, &[(3, axis.0, delta * 2)]);
+            assert_eq!(repeat.face(), None);
+            if tool == K::BTN_TOOL_DOUBLETAP {
+                assert_eq!(repeat.cursor_icon().map(Face::Gesture), Some(face));
+            }
             assert_eq!(
                 frame(&mut p, &[(1, K::BTN_TOUCH.0, 0), (1, tool.0, 0)]),
                 Gesture::None

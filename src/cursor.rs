@@ -1,4 +1,5 @@
 mod raster;
+mod scroll;
 mod visibility;
 #[cfg(test)]
 use crate::render::Scale;
@@ -319,13 +320,14 @@ pub fn demo_button(command: &str) -> Option<usize> {
 const BADGE_FADE: Duration = Duration::from_millis(160);
 struct Badge {
     icon: Icon,
+    scroll: Option<scroll::Scroll>,
     color: u32,
     start: Instant,
     layer: Option<Halo>,
 }
 impl Badge {
     fn end(&self) -> Instant {
-        self.start + GESTURE + BADGE_FADE
+        self.start + self.scroll.as_ref().map_or(GESTURE, |s| s.active) + BADGE_FADE
     }
     fn next(&self, now: Instant) -> Instant {
         if self.layer.as_ref().is_some_and(Halo::pending) {
@@ -361,9 +363,16 @@ impl Badge {
         if self.layer.as_ref().is_some_and(Halo::pending) {
             return Ok(());
         }
-        let opacity = style.opacity
-            * (self.end().saturating_duration_since(now).as_secs_f32() / BADGE_FADE.as_secs_f32())
-                .min(1.);
+        let elapsed = now.saturating_duration_since(self.start);
+        let (progress, alpha) = match &self.scroll {
+            Some(scroll) => scroll.frame(elapsed),
+            None => (
+                gesture_fraction(elapsed),
+                (self.end().saturating_duration_since(now).as_secs_f32()
+                    / BADGE_FADE.as_secs_f32())
+                .min(1.),
+            ),
+        };
         let layer = match &mut self.layer {
             Some(layer) => layer,
             None => self.layer.insert(Halo::cursor_layer(BADGE_SIDE, output)?),
@@ -371,9 +380,9 @@ impl Badge {
         layer.center(Self::center(point, style.size));
         layer.replace(gesture_badge(
             self.icon,
-            gesture_fraction(now.saturating_duration_since(self.start)),
+            progress,
             self.color,
-            opacity,
+            style.opacity * alpha,
             layer.scale(),
         ))
     }
@@ -527,9 +536,27 @@ impl Cursor {
         if !self.style.gestures || self.point.is_none() || self.style.opacity == 0. {
             return;
         }
+        if let Some(badge) = self.badge.as_mut().filter(|b| now < b.end()) {
+            use crate::touchpad::Direction::{Down, Left, Right, Up};
+            if let (Icon::Swipe(2, old), Icon::Swipe(2, new), Some(scroll)) =
+                (badge.icon, icon, &mut badge.scroll)
+            {
+                let reverse = matches!(
+                    (old, new),
+                    (Up, Down) | (Down, Up) | (Left, Right) | (Right, Left)
+                );
+                if old == new || reverse {
+                    scroll.repeat(now.saturating_duration_since(badge.start), reverse);
+                    badge.start = now;
+                    badge.icon = icon;
+                    return;
+                }
+            }
+        }
         let layer = self.badge.take().and_then(|badge| badge.layer);
         self.badge = Some(Badge {
             icon,
+            scroll: matches!(icon, Icon::Swipe(2, _)).then(scroll::Scroll::new),
             color: self.style.idle,
             start: now,
             layer,
@@ -882,6 +909,34 @@ mod tests {
         assert_eq!(send(&mut cursor, 0, 450, 1, 272, 1).repeats, 1);
         send(&mut cursor, 0, 490, 1, 272, 0);
         assert_eq!(send(&mut cursor, 1, 540, 1, 272, 1).repeats, 1);
+    }
+    #[test]
+    fn scroll_wrap_and_reversal_preserve_pixels() {
+        use crate::touchpad::Direction::{Down, Up};
+        let now = Instant::now();
+        let mut cursor = Cursor::default();
+        cursor.observe(Some((100, 100)), now);
+        let up = Icon::Swipe(2, Up);
+        let render = |icon, progress, opacity| {
+            gesture_badge(icon, progress, 0xff9933, opacity, Scale::new(120)).bytes
+        };
+        assert_eq!(render(up, 0., 1.), render(up, 1., 1.));
+        cursor.show_gesture(up, now);
+        let pixels = |cursor: &Cursor, at: Instant| {
+            let badge = cursor.badge.as_ref().unwrap();
+            let (progress, alpha) = badge.scroll.as_ref().unwrap().frame(at - badge.start);
+            render(badge.icon, progress, alpha)
+        };
+        let at = now + Duration::from_millis(100);
+        let before = pixels(&cursor, at);
+        assert!(before.iter().any(|v| *v != 0));
+        cursor.show_gesture(Icon::Swipe(2, Down), at);
+        assert_eq!(before, pixels(&cursor, at));
+        assert_ne!(before, pixels(&cursor, at + Duration::from_millis(50)));
+        assert_eq!(
+            cursor.badge.as_ref().unwrap().end(),
+            at + Duration::from_millis(310)
+        );
     }
     #[test]
     fn touchpad_badge_tracks_edges_and_clears_on_exit() {

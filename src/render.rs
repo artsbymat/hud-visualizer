@@ -155,27 +155,46 @@ pub(crate) fn gesture_badge(
     let center = BADGE_SIDE / 2;
     let phase = progress * 2. - 1.;
     let travel = (phase * 12.).round() as i32;
-    let mut dot = |x: i32, y: i32| {
-        canvas.solid([center + x - 4, center + y - 4, 8, 8, 4], foreground(base));
-        canvas.solid([center + x - 3, center + y - 3, 6, 6, 3], base);
+    let outline = foreground(base);
+    let mut dot = |x: i32, y: i32, alpha: f32| {
+        canvas.solid(
+            [center + x - 4, center + y - 4, 8, 8, 4],
+            blend(0, outline, alpha),
+        );
+        canvas.solid(
+            [center + x - 3, center + y - 3, 6, 6, 3],
+            blend(0, base, alpha),
+        );
     };
     match icon {
         Icon::Swipe(count, direction) => {
-            for i in 0..count {
-                let offset = (2 * i as i32 + 1 - count as i32) * 5;
-                match direction {
-                    Direction::Up => dot(offset, -travel),
-                    Direction::Down => dot(offset, travel),
-                    Direction::Left => dot(-travel, offset),
-                    Direction::Right => dot(travel, offset),
+            let mut row = |travel: i32, alpha: f32| {
+                for i in 0..count {
+                    let offset = (2 * i as i32 + 1 - count as i32) * 5;
+                    match direction {
+                        Direction::Up => dot(offset, -travel, alpha),
+                        Direction::Down => dot(offset, travel, alpha),
+                        Direction::Left => dot(-travel, offset, alpha),
+                        Direction::Right => dot(travel, offset, alpha),
+                    }
                 }
+            };
+            // Crossfade the outgoing and incoming dots across the cycle boundary.
+            let wrap = if count == 2 {
+                ((phase.abs() - 0.6) / 0.8).max(0.)
+            } else {
+                0.
+            };
+            row(travel, 1. - wrap);
+            if wrap > 0. {
+                row(travel - 24 * travel.signum(), wrap);
             }
         }
         Icon::PinchIn | Icon::PinchOut => {
             let spread = if icon == Icon::PinchIn { -phase } else { phase };
             let distance = (11. + 6. * spread).round() as i32;
-            dot(-distance, 0);
-            dot(distance, 0);
+            dot(-distance, 0, 1.);
+            dot(distance, 0, 1.);
         }
     }
     let mut bytes = Vec::with_capacity(canvas.pixels.len() * 4);
