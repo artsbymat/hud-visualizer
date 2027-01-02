@@ -101,7 +101,7 @@ Copy [config/default.toml](config/default.toml) to `$XDG_CONFIG_HOME/hud-visuali
 | keyboard.enabled, mouse.enabled | Independent booleans |
 | cursor.enabled | Defaults to false. The minimal profile disables the halo unless overridden. |
 | cursor.ripples | Enable click effects (default true). |
-| cursor.gestures | Show small moving dots in the cursor color beside the pointer for scroll, swipe and pinch, even when the mouse panel is hidden (default true). |
+| cursor.gestures | Show small moving dots in the cursor color beside the pointer for mouse wheel scrolling, touchpad scrolling, swipes and pinches, even when the mouse panel is hidden (default true). |
 | cursor.hold, cursor.hold_opacity | Button tint during press and drag. Omitted hold follows ripples for compatibility. Fill opacity 0–1 (default 0.19). |
 | cursor.effect_duration | Click animation length, 1–5000 ms (default 350). |
 | cursor.glow_intensity | Glow multiplier 0–2 (default 1). |

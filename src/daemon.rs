@@ -619,6 +619,24 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                                         cursor.interaction(index, change, cfg.colors);
                                     }
                                 }
+                                let gestures = cursor.tracking() && cfg.cursor.gestures;
+                                if mouse || gestures {
+                                    if let Some(direction) = activity.wheel(index, event) {
+                                        if gestures {
+                                            cursor.show_gesture(
+                                                crate::touchpad::Icon::Swipe(2, direction),
+                                                Instant::now(),
+                                            );
+                                        }
+                                        if mouse {
+                                            if let Some(frame) =
+                                                activity.scroll_frame(direction, kb)
+                                            {
+                                                push(frame);
+                                            }
+                                        }
+                                    }
+                                }
                                 if let Some(frame) =
                                     activity.feed_pointer(index, event, kb, mouse, change)
                                 {
@@ -630,7 +648,7 @@ fn serve(dir: &Path, path: PathBuf, live: bool) -> Result<()> {
                             }
                             if cursor.tracking() {
                                 if let Some(Face::Gesture(icon)) = gesture.face() {
-                                    cursor.touchpad(icon, Instant::now());
+                                    cursor.show_gesture(icon, Instant::now());
                                 }
                             }
                             if mouse && gesture.face().is_some() {

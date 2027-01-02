@@ -523,7 +523,7 @@ impl Cursor {
             .then(|| self.style.button_color(button, colors));
         self.click(button, colors, now);
     }
-    pub fn touchpad(&mut self, icon: Icon, now: Instant) {
+    pub fn show_gesture(&mut self, icon: Icon, now: Instant) {
         if !self.style.gestures || self.point.is_none() || self.style.opacity == 0. {
             return;
         }
@@ -888,7 +888,7 @@ mod tests {
         let now = Instant::now();
         let mut cursor = Cursor::default();
         cursor.observe(Some((0, 0)), now);
-        cursor.touchpad(Icon::PinchIn, now);
+        cursor.show_gesture(Icon::PinchIn, now);
         assert_eq!(cursor.next(now), Some(now));
         for point in [(0, 0), (1920, 0), (0, 1080), (1920, 1080)] {
             let (x, y) = Badge::center(point, 120);
@@ -896,18 +896,18 @@ mod tests {
             assert!((24..=1056).contains(&y));
             assert!(point.1.abs_diff(y) > 60 + 24);
         }
-        cursor.touchpad(Icon::PinchOut, now + GESTURE);
+        cursor.show_gesture(Icon::PinchOut, now + GESTURE);
         let badge = cursor.badge.as_ref().unwrap();
         assert_eq!(badge.icon, Icon::PinchOut);
         assert_eq!(badge.end(), now + GESTURE * 2 + BADGE_FADE);
         cursor.cross(Some("other".into()), Some((1, 1)), now);
         assert!(cursor.badge.is_none());
-        cursor.touchpad(Icon::PinchIn, now);
+        cursor.show_gesture(Icon::PinchIn, now);
         cursor.observe(None, now);
         assert!(cursor.badge.is_none());
         cursor.style.gestures = false;
         cursor.observe(Some((1, 1)), now);
-        cursor.touchpad(Icon::PinchIn, now);
+        cursor.show_gesture(Icon::PinchIn, now);
         assert!(cursor.badge.is_none());
     }
     #[test]

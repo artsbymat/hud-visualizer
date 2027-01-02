@@ -1,5 +1,6 @@
 use crate::{
     layout::{Layout, LetterModifiers, Modifier},
+    touchpad::Direction,
     Result,
 };
 use evdev::{
@@ -164,6 +165,56 @@ impl Activity {
     pub fn pointer(&mut self, id: usize) -> &mut crate::pointer::Pointer {
         &mut self.states[id].pointer
     }
+    pub fn wheel(&mut self, id: usize, event: InputEvent) -> Option<Direction> {
+        let d = self.states.get_mut(id)?;
+        if d.dropped {
+            return None;
+        }
+        match event.destructure() {
+            E::RelativeAxis(_, axis, v) => {
+                let i = match axis {
+                    R::REL_WHEEL | R::REL_WHEEL_HI_RES => 0,
+                    R::REL_HWHEEL | R::REL_HWHEEL_HI_RES => 1,
+                    _ => return None,
+                };
+                if matches!(axis, R::REL_WHEEL | R::REL_HWHEEL) {
+                    d.legacy[i] += i64::from(v)
+                } else {
+                    *d.fine[i].get_or_insert(0) += i64::from(v)
+                }
+                None
+            }
+            E::Synchronization(_, S::SYN_REPORT, _) => {
+                let mut scroll = None;
+                for i in 0..2 {
+                    d.wheel[i] += d.fine[i].take().unwrap_or(d.legacy[i] * 120);
+                    d.legacy[i] = 0;
+                    if d.wheel[i].abs() >= 120 {
+                        scroll = Some(match (i, d.wheel[i] > 0) {
+                            (0, true) => Direction::Up,
+                            (0, false) => Direction::Down,
+                            (_, true) => Direction::Right,
+                            _ => Direction::Left,
+                        });
+                        d.wheel[i] %= 120;
+                    }
+                }
+                scroll
+            }
+            _ => None,
+        }
+    }
+    pub fn scroll_frame(&mut self, direction: Direction, kb: bool) -> Option<Frame> {
+        self.display(
+            Some(Face::Scroll(match direction {
+                Direction::Up => "Up",
+                Direction::Down => "Down",
+                Direction::Left => "Left",
+                Direction::Right => "Right",
+            })),
+            kb,
+        )
+    }
     pub fn feed_pointer(
         &mut self,
         id: usize,
@@ -286,36 +337,6 @@ impl Activity {
                     Some(face)
                 }
             }
-            E::RelativeAxis(_, axis, v) if mouse => {
-                let i = match axis {
-                    R::REL_WHEEL | R::REL_WHEEL_HI_RES => 0,
-                    R::REL_HWHEEL | R::REL_HWHEEL_HI_RES => 1,
-                    _ => return None,
-                };
-                if matches!(axis, R::REL_WHEEL | R::REL_HWHEEL) {
-                    d.legacy[i] += i64::from(v)
-                } else {
-                    *d.fine[i].get_or_insert(0) += i64::from(v)
-                }
-                return None;
-            }
-            E::Synchronization(_, S::SYN_REPORT, _) => {
-                let mut scroll = None;
-                for i in 0..2 {
-                    d.wheel[i] += d.fine[i].take().unwrap_or(d.legacy[i] * 120);
-                    d.legacy[i] = 0;
-                    if d.wheel[i].abs() >= 120 {
-                        scroll = Some(Face::Scroll(match (i, d.wheel[i] > 0) {
-                            (0, true) => "Up",
-                            (0, false) => "Down",
-                            (_, true) => "Right",
-                            _ => "Left",
-                        }));
-                        d.wheel[i] %= 120;
-                    }
-                }
-                Some(scroll?)
-            }
             _ => return None,
         };
         self.display(action, keyboard)
@@ -435,7 +456,7 @@ pub fn devices(
             continue;
         };
         if !(keyboard && capability(&bits, K::KEY_A)
-            || (mouse || cursor_clicks) && capability(&bits, K::BTN_LEFT)
+            || (mouse || cursor_clicks || gestures) && capability(&bits, K::BTN_LEFT)
             || gestures && capability(&bits, K::BTN_TOOL_FINGER) && capability(&bits, K::BTN_TOUCH))
         {
             continue;
@@ -454,7 +475,7 @@ pub fn devices(
         };
         if let Some(keys) = device.supported_keys() {
             let kb = keyboard && keys.contains(K::KEY_A);
-            let pointer = (mouse || cursor_clicks) && keys.contains(K::BTN_LEFT);
+            let pointer = (mouse || cursor_clicks || gestures) && keys.contains(K::BTN_LEFT);
             if kb
                 || pointer
                 || (gestures && keys.contains(K::BTN_TOOL_FINGER) && keys.contains(K::BTN_TOUCH))
@@ -676,12 +697,35 @@ mod tests {
         assert_eq!(a.feed(0, event(1, 5, 2), true, true), None);
     }
     #[test]
+    fn wheel_without_panel() {
+        let mut a = Activity::default();
+        a.reset(1);
+        for (axis, delta, direction) in [
+            (8, 1, Direction::Up),
+            (8, -1, Direction::Down),
+            (6, 1, Direction::Right),
+            (6, -1, Direction::Left),
+        ] {
+            assert_eq!(a.wheel(0, event(2, axis, delta)), None);
+            assert_eq!(a.wheel(0, event(0, 0, 0)), Some(direction));
+            assert_eq!(a.wheel(0, event(0, 0, 0)), None);
+            assert_eq!(a.frame, Frame::default());
+        }
+    }
+    #[test]
     fn scroll() {
         let mut a = Activity {
             states: vec![State::default()],
             ..Default::default()
         };
-        let mut send = |t, c, v| a.feed(0, event(t, c, v), true, true).map(|f| f.faces);
+        let mut send = |t, c, v| {
+            let e = event(t, c, v);
+            match a.wheel(0, e) {
+                Some(dir) => a.scroll_frame(dir, true),
+                None => a.feed(0, e, true, true),
+            }
+            .map(|f| f.faces)
+        };
         send(1, 29, 1);
         send(2, 8, 1);
         send(2, 11, 60);
